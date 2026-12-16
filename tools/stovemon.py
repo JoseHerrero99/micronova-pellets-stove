@@ -9,7 +9,11 @@ Polls the device over HTTP and keeps everything in ./logs so it can be analysed 
   logs/alerts.log   things that deserve attention (reboots, link lost, alarms, low memory...)
   logs/status.txt   one-screen summary of the latest data (overwritten every cycle)
 
-Usage:  python tools/stovemon.py [--host 192.168.68.84] [--interval 5] [--password XXXX]
+Usage:  python tools/stovemon.py [--host 192.168.68.84] [--interval 20] [--password XXXX]
+
+The device serves one HTTP client at a time over WiFi, so keep the interval gentle
+(20 s by default, full diagnostics every 2 min); polling every few seconds made the
+local web UI slow.
 """
 import argparse
 import base64
@@ -72,7 +76,7 @@ def candidates(arg):
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--host")
-    ap.add_argument("--interval", type=float, default=5.0)
+    ap.add_argument("--interval", type=float, default=20.0)
     ap.add_argument("--password", default=os.environ.get("STOVE_PASSWORD", ""))
     a = ap.parse_args()
     os.makedirs(LOGS, exist_ok=True)
@@ -141,7 +145,7 @@ def main():
                     append("device.log", f"{stamp} | {line}\n")
             log_next = int(hdr.get("X-Next", log_next))
 
-            if t - last_diag >= 60 or not last_diag_obj:
+            if t - last_diag >= 120 or not last_diag_obj:
                 last_diag = t
                 dg = json.loads(dev.get("/api/diag")[0])
                 last_diag_obj = dg
