@@ -1,6 +1,6 @@
 // Cache the app shell so the dashboard opens instantly (and offline, showing "sin enlace").
 // MQTT runs over WebSocket and is never touched by the service worker.
-const CACHE = 'estufa-v1';
+const CACHE = 'estufa-v2';
 const SHELL = ['./', 'index.html', 'manifest.webmanifest', 'icon.svg', 'vendor/mqtt.min.js'];
 
 self.addEventListener('install', e => {
