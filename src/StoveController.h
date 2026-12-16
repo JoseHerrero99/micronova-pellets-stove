@@ -269,6 +269,7 @@ private:
   bool refreshState();
   void applyRawState(uint8_t raw);
   bool readPower(uint8_t& level);
+  bool waitPowerValid(uint8_t& level, uint32_t timeoutMs);
   void updateAmbientTemp();
   void noteComm(bool ok);
   bool applyTargetPower(uint8_t target, int maxRounds = POWER_MAX_ROUNDS, bool quiet = false);

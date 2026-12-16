@@ -267,8 +267,9 @@
 /** @brief Timeout for power adjustment completion (milliseconds) */
 #define POWER_ADJUST_TIMEOUT_MS 8000
 
-/** @brief After each power key press: how long to watch the real level for a change (ms) */
-#define POWER_STEP_WAIT_MS      3000
+/** @brief Max time to wait for the power register to hold a real level again after key presses (ms).
+ *  While the stove shows its "SET POTENCIA" text (~9 s after the last press) RAM 0xB9 reads 32, not a level. */
+#define POWER_VALID_TIMEOUT_MS  20000
 
 // ============================================================================
 // SHUTDOWN PROCEDURE PARAMETERS

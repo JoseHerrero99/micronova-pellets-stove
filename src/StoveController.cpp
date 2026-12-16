@@ -138,11 +138,21 @@ void StoveController::applyRawState(uint8_t raw){
 bool StoveController::readPower(uint8_t& level){
   uint8_t v;
   if (!_comm || !_comm->readRAM(RAM_ADDR_POWER_FEEDBACK, v)) return false;
-  if (v < 1) v = 1;
-  if (v > 5) v = 5;
+  // Only 1..5 is a level. While the stove scrolls a text on its display (e.g. "SET POTENCIA"
+  // after a power key) this register holds a character instead.
+  if (v < 1 || v > 5) return false;
   _physicalPower = v;
   level = v;
   return true;
+}
+
+bool StoveController::waitPowerValid(uint8_t& level, uint32_t timeoutMs){
+  uint32_t t0 = millis();
+  do {
+    if (readPower(level)) return true;
+    vTaskDelay(pdMS_TO_TICKS(500));
+  } while (millis() - t0 < timeoutMs);
+  return false;
 }
 
 void StoveController::updateAmbientTemp(){
@@ -354,58 +364,37 @@ bool StoveController::applyTargetPower(uint8_t target, int maxRounds, bool quiet
   _powerAdjustInProgress = true;
 
   uint8_t cur;
-  bool ok = readPower(cur);
+  bool ok = waitPowerValid(cur, POWER_VALID_TIMEOUT_MS);  // a previous key press may still have the menu text on screen
   if (!ok && !quiet) emit("warn", "No se pudo leer la potencia actual de la estufa");
 
-  // Step by step: one key press, then watch the real level until it changes, then decide the next
-  // press from what was actually read. This does not depend on how the keys behave (whether the
-  // first press only wakes the display, whether the level wraps around, auto-repeat...).
-  int maxSteps = maxRounds * 4;
-  int noChange = 0;
-  for (int step = 0; ok && step < maxSteps && cur != target; step++){
-    int dir = target > cur ? 1 : -1;
-    bool up = (dir > 0) != _powerKeysInverted;
-    uint8_t key = up ? COMMAND_POWER_UP : COMMAND_POWER_DOWN;
+  // How this stove's power keys work (measured on the real stove, also with it off):
+  //  * the first press only opens the "SET POTENCIA" menu, the level does not change;
+  //  * every further press inside the menu changes the level by one (0x50 up, 0x54 down);
+  //  * until the text has finished scrolling (~9 s after the last press) RAM 0xB9 holds a
+  //    character, not a level, so a level is only believed when it reads 1..5 again;
+  // therefore: presses = |difference| + 1, then wait for a valid level and verify.
+  for (int round = 0; ok && round < maxRounds && cur != target; round++){
+    int delta = (int)target - (int)cur;
+    uint8_t key = delta > 0 ? COMMAND_POWER_UP : COMMAND_POWER_DOWN;
+    int presses = abs(delta) + 1;
 
-    _comm->writeRAM(RAM_ADDR_COMMAND, key);
-    _lastPowerKeyMs = millis();
-    _powerKeyUsed = true;
-
-    uint8_t after = cur;
-    bool changed = false;
-    for (uint32_t waited = 0; waited < POWER_STEP_WAIT_MS; waited += 400){
-      vTaskDelay(pdMS_TO_TICKS(400));
-      if (!readPower(after)){ ok = false; break; }
-      if (after != cur){ changed = true; break; }
+    logf("Potencia %u -> %u (ronda %d, %d pulsaciones: 1 para abrir el menu)", cur, target, round + 1, presses);
+    for (int i = 0; i < presses; i++){
+      _comm->writeRAM(RAM_ADDR_COMMAND, key);
+      _lastPowerKeyMs = millis();
+      _powerKeyUsed = true;
+      vTaskDelay(pdMS_TO_TICKS(POWER_PRESS_GAP_MS));
     }
-    if (!ok){
+    vTaskDelay(pdMS_TO_TICKS(2000));
+
+    uint8_t after;
+    if (!waitPowerValid(after, POWER_VALID_TIMEOUT_MS)){
       if (!quiet) emit("warn", "No se pudo verificar el cambio de potencia");
+      ok = false;
       break;
     }
-    logf("Potencia %u -> %u: tecla %s, nivel leido %u%s", cur, target, up ? "UP" : "DOWN", after, changed ? "" : " (sin cambio)");
-
-    if (!changed){
-      // First press only woke the display up, or the key was ignored: try again, but not forever
-      if (++noChange >= 3) break;
-      vTaskDelay(pdMS_TO_TICKS(600));
-      continue;
-    }
-    noChange = 0;
-    int moved = ((int)after - (int)cur) * dir;
-    // A single level the wrong way (not a jump at the limits) means the keys are swapped
-    if (!quiet && moved == -1){
-      _powerKeysInverted = !_powerKeysInverted;
-      emit("warn", "Las teclas de potencia responden al revés: corrigiendo");
-    }
+    logf("Potencia: leido %u", after);
     cur = after;
-    vTaskDelay(pdMS_TO_TICKS(500));
-  }
-
-  if (ok && cur == target){
-    // Let the stove settle and confirm it kept the value
-    vTaskDelay(pdMS_TO_TICKS(1500));
-    uint8_t fin;
-    if (readPower(fin)) cur = fin;
   }
 
   _powerAdjustInProgress = false;

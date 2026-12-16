@@ -1,7 +1,6 @@
 #include "SimStoveComm.h"
 
-static const uint32_t DISPLAY_AWAKE_MS = 5000;
-static const uint32_t POWER_APPLY_DELAY_MS = 2500;
+static const uint32_t DISPLAY_AWAKE_MS = 9000;  // "SET POTENCIA" text keeps scrolling ~9 s after the last key
 static const uint8_t OFF_PRESSES_NEEDED = 10;
 
 SimStoveComm::SimStoveComm() {}
@@ -40,14 +39,13 @@ bool SimStoveComm::readRAM(uint8_t address, uint8_t& value){
     _stats.timeouts++;
     return false;
   }
-  if (_powerApplyAt && (int32_t)(millis() - _powerApplyAt) >= 0){
-    _power = _powerPending;
-    _powerApplyAt = 0;
-  }
   switch (address){
     case RAM_ADDR_STATE:          value = _state; break;
     case RAM_ADDR_AMBIENT_TEMP:   value = (uint8_t)constrain((int)(ambientTempCalc() * 2.0f), 0, 255); break;
-    case RAM_ADDR_POWER_FEEDBACK: value = _power; break;
+    case RAM_ADDR_POWER_FEEDBACK:
+      // While the menu text scrolls this register holds a character, as on the real stove
+      value = (int32_t)(millis() - _displayAwakeUntil) < 0 ? 32 : _power;
+      break;
     default:
       if (address >= RAM_ADDR_DISPLAY && address < RAM_ADDR_DISPLAY + DISPLAY_TEXT_LEN) {
         static const char* const names[] = {"APAGADO", "ENCENDIENDO", "ESPERA  WAIT", "ENCENDIDO", "TRABAJANDO",
@@ -87,14 +85,12 @@ void SimStoveComm::writeRAM(uint8_t address, uint8_t data){
 
   uint32_t now = millis();
   if (data == COMMAND_POWER_UP || data == COMMAND_POWER_DOWN){
-    if ((int32_t)(now - _displayAwakeUntil) >= 0){
-      _displayAwakeUntil = now + DISPLAY_AWAKE_MS;  // first key press only wakes the display
-      return;
-    }
+    bool menuOpen = (int32_t)(now - _displayAwakeUntil) < 0;
     _displayAwakeUntil = now + DISPLAY_AWAKE_MS;
-    if (data == COMMAND_POWER_UP && _powerPending < 5) _powerPending++;
-    else if (data == COMMAND_POWER_DOWN && _powerPending > 1) _powerPending--;
-    _powerApplyAt = now + POWER_APPLY_DELAY_MS;
+    if (!menuOpen) return;  // first press only opens the "SET POTENCIA" menu
+    if (data == COMMAND_POWER_UP && _power < 5) _power++;
+    else if (data == COMMAND_POWER_DOWN && _power > 1) _power--;
+    _powerPending = _power;
   } else if (data == COMMAND_SHUTDOWN_STEP){
     if (now - _lastOffPressMs > 400) _offPresses = 0;  // key released: start counting again
     _lastOffPressMs = now;
