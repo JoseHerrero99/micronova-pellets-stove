@@ -87,7 +87,7 @@ void initGlobals();
 bool sendCommand(const Command& c);
 
 // Convenience wrappers used by MQTT / web / scheduler
-bool cmdStart();
+bool cmdStart(uint8_t power = 0, uint32_t minutes = 0);
 bool cmdShutdown();
 bool cmdSetPower(uint8_t level);
 bool cmdSetTimer(uint32_t minutes);

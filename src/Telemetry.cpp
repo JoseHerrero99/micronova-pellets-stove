@@ -90,6 +90,8 @@ String stateJson(bool stableOnly) {
     doc["stateName"] = stateName(s.state);
   }
   doc["alarm"] = stoveIsAlarm(s.state);
+  doc["display"] = gController.displayText();
+  doc["desiredPower"] = gController.desiredPower();
   doc["comm"] = s.commOk;
   doc["on"] = gController.isOn();
   doc["power"] = s.powerLevel;

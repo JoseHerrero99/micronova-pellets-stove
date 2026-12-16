@@ -27,10 +27,26 @@ RemoteResult fromQueue(bool ok) { return ok ? RemoteResult::Ok : RemoteResult::Q
 
 RemoteResult handleRemoteCommand(const String& name, const String& payload) {
   if (name == "power") {
+    String p = payload;
+    p.trim();
     bool on;
-    if (!parseBool(payload, on)) return RemoteResult::Invalid;
+    uint8_t level = 0;
+    uint32_t timer = 0;
+    if (p.startsWith("{")) {
+      // {"on":true,"level":3,"timer":120}: start with a power level and an auto-off timer
+      JsonDocument d;
+      if (deserializeJson(d, p)) return RemoteResult::Invalid;
+      on = d["on"] | true;
+      int l = d["level"] | 0;
+      int t = d["timer"] | 0;
+      if (l < 0 || l > 5 || t < 0 || t > AUTO_SHUTDOWN_MAX_MIN) return RemoteResult::Invalid;
+      level = (uint8_t)l;
+      timer = (uint32_t)t;
+    } else if (!parseBool(p, on)) {
+      return RemoteResult::Invalid;
+    }
     if (on == gController.isOn()) return RemoteResult::Noop;
-    return fromQueue(on ? cmdStart() : cmdShutdown());
+    return fromQueue(on ? cmdStart(level, timer) : cmdShutdown());
   }
 
   if (name == "level") {

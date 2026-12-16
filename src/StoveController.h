@@ -136,15 +136,24 @@ public:
   ShutdownResult requestShutdown();
   
   /**
-   * @brief Set target power level (1-5)
+   * @brief Set target power level (1-5), whether the stove is on or off
    * @return see PowerResult
    *
-   * Closed loop: presses the key, waits for the stove to settle, reads the level
-   * back and corrects up to POWER_MAX_ROUNDS times. While the stove is still
-   * igniting the request is kept and applied once it reaches WORKING (see
-   * takePendingPower()).
+   * The level is remembered (non-volatile) and used at every start. Working: closed loop
+   * (press, wait, read back, correct up to POWER_MAX_ROUNDS times). Igniting: kept and applied
+   * once WORKING (see takePendingPower()). Off: one verified attempt right away; if the stove
+   * ignores keys while off, the level is applied at the next start (Deferred).
    */
   PowerResult setPowerLevel(uint8_t level);
+
+  /** @brief Options for the next start: power level (0 = remembered one) and auto-off minutes (0 = none) */
+  void setStartOptions(uint8_t power, uint32_t minutes);
+
+  /** @brief Level that will be used at the next start (remembered) */
+  uint8_t desiredPower() const { return _desiredPower; }
+
+  /** @brief Text currently shown on the stove's own display (empty if never read) */
+  String displayText();
 
   /**
    * @brief Get a power request that was deferred until the stove is working
@@ -233,6 +242,13 @@ private:
   // Power handling
   uint8_t _pendingPower = 0;
   uint32_t _pendingSince = 0;
+  uint8_t _desiredPower = 0;        ///< remembered level for the next start (persisted)
+  uint8_t _startPower = 0;          ///< one-shot options for the next start
+  uint32_t _startTimerMin = 0;
+  char _display[DISPLAY_TEXT_LEN + 1] = "";
+  uint8_t _displayForRaw = 0xFF;
+  uint32_t _lastDisplayMs = 0;
+  uint8_t _alarmAnnouncedRaw = 0xFF;
   uint32_t _lastPowerKeyMs = 0;
   bool _powerKeyUsed = false;
   uint32_t _awakeWindowMs = 3000;   ///< Learned: how long the display stays awake after a key press
@@ -255,7 +271,9 @@ private:
   bool readPower(uint8_t& level);
   void updateAmbientTemp();
   void noteComm(bool ok);
-  bool applyTargetPower(uint8_t target);
+  bool applyTargetPower(uint8_t target, int maxRounds = POWER_MAX_ROUNDS, bool quiet = false);
+  void saveDesiredPower(uint8_t level);
+  void refreshDisplay();
   void internalUpdateShutdown(StoveStatus& s);
   void evaluateAutoShutdown();
   bool scheduleEarliestSafeShutdown(uint32_t remainingMs);

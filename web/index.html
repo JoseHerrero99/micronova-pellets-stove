@@ -80,6 +80,16 @@ body.st-clean .flame svg{transform:scale(.65)}
 .seg button:disabled{opacity:.45;cursor:default}
 .seg button.wait::after{content:"";position:absolute;inset:0;border-radius:14px;border:2px solid var(--acc2);animation:blink 1s infinite}
 .hint{margin:10px 0 0;color:var(--mut);font-size:.82rem;min-height:1.2em}
+.lcd{display:inline-block;margin:8px auto 2px;padding:5px 12px;border-radius:8px;background:#14110d;border:1px solid var(--line);color:var(--acc2);font:600 .85rem/1.3 ui-monospace,Consolas,monospace;letter-spacing:1.5px;white-space:pre}
+.chip.sel{border-color:var(--acc);color:var(--acc2);background:#2b1d10}
+.bigbtn svg{flex:none}
+#chart{width:100%;height:90px;display:block}
+#chart .line{fill:none;stroke:var(--acc2);stroke-width:2;vector-effect:non-scaling-stroke;stroke-linejoin:round}
+#chart .area{fill:url(#cg);opacity:.35}
+#chart .on{fill:var(--acc);opacity:.10}
+.chartaxis{display:flex;justify-content:space-between;color:var(--mut);font-size:.72rem;margin-top:4px}
+#chartRange{text-transform:none;letter-spacing:0;font-weight:500}
+body.st-alarm .lcd{color:var(--bad)}
 
 /* chips */
 .chips{display:flex;flex-wrap:wrap;gap:8px}
@@ -141,6 +151,7 @@ footer{text-align:center;color:var(--mut);font-size:.75rem;padding:6px}
     <h1>🔥 Estufa de pellets</h1>
     <div style="display:flex;gap:8px;align-items:center">
       <span class="pill wait" id="link"><i class="dot"></i><span id="linkTxt">conectando…</span></span>
+      <button class="iconbtn" id="btnNotify" title="Avisos de alarma en este dispositivo">🔔</button>
       <button class="iconbtn" id="btnSettings" title="Ajustes">⚙</button>
     </div>
   </header>
@@ -161,6 +172,7 @@ footer{text-align:center;color:var(--mut);font-size:.75rem;padding:6px}
         </svg>
       </div>
       <div class="state" id="stateName">—</div>
+      <div class="lcd" id="lcd" hidden></div>
       <div class="sub" id="stateSub">&nbsp;</div>
       <div class="temp"><b id="temp">--.-</b><span>°C</span></div>
       <div class="tlabel">Temperatura ambiente</div>
@@ -188,6 +200,12 @@ footer{text-align:center;color:var(--mut);font-size:.75rem;padding:6px}
     </section>
 
     <section class="card">
+      <h2>Temperatura <span id="chartRange"></span></h2>
+      <svg id="chart" viewBox="0 0 320 90" preserveAspectRatio="none" aria-label="Temperatura de las últimas horas"></svg>
+      <div class="chartaxis"><span id="chartFrom"></span><span>ahora</span></div>
+    </section>
+
+    <section class="card">
       <h2>Programación semanal
         <label class="sw"><input type="checkbox" id="schedEnable"><i></i></label>
       </h2>
@@ -212,6 +230,21 @@ footer{text-align:center;color:var(--mut);font-size:.75rem;padding:6px}
   <div class="seg" id="ePower"></div>
   <div class="err" id="eErr"></div>
   <div class="actions"><button id="eCancel">Cancelar</button><button class="pri" id="eSave">Guardar</button></div>
+</dialog>
+
+<dialog id="dlgStart">
+  <h3>Encender la estufa</h3>
+  <label class="f">Potencia</label>
+  <div class="seg" id="sPower"></div>
+  <label class="f">Apagar automáticamente</label>
+  <div class="chips" id="sTimer">
+    <button class="chip" data-min="0">Nunca</button>
+    <button class="chip" data-min="60">1 h</button>
+    <button class="chip" data-min="120">2 h</button>
+    <button class="chip" data-min="240">4 h</button>
+    <button class="chip" data-min="480">8 h</button>
+  </div>
+  <div class="actions"><button id="sNo">Cancelar</button><button class="pri" id="sYes">Encender</button></div>
 </dialog>
 
 <dialog id="dlgConfirm">
@@ -260,6 +293,11 @@ const PENDING_MS = 45000;
 let S = null, SCH = null, devOnline = true, linkState = 'wait', lastMsg = 0, lastEvent = null;
 let mode = null, transport = null;
 const pending = {};
+const ICON_POWER = '<svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" aria-hidden="true"><path d="M12 3v8"/><path d="M6.6 6.8a8 8 0 1 0 10.8 0"/></svg>';
+const ICON_FIRE = '<svg width="20" height="20" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M12.6 2.2c.3 3-1 4.6-2.4 6.3C8.9 10 7.5 11.600 7.500 14a4.500 4.500 0 0 0 9 0c0-1.700-.8-3-1.700-4 0 1.100-.5 2-1.300 2.300.6-3-.2-6.500-.9-10.100z"/></svg>';
+const HIST_MS = 6 * 3600 * 1000;
+let HIST = [];            // [timestampMs, temperature, on(0|1)]
+let notifyOn = localStorage.getItem('notify') === '1';
 
 /* ---------- helpers ---------- */
 const pad = n => String(n).padStart(2, '0');
@@ -307,23 +345,53 @@ async function send(cmd, payload) {
 async function togglePower() {
   if (!S) return;
   if (S.on) {
-    const extra = !S.canShutdown && S.safeOffInMin > 0
+    const denied = !S.canShutdown && S.safeOffInMin > 0;
+    const extra = denied
       ? ` Por seguridad la estufa debe llevar 10 min encendida: se programará el apagado automático en ${S.safeOffInMin} min.` : '';
-    if (!await confirmDlg('¿Apagar la estufa?', 'Se iniciará la secuencia de apagado.' + extra, 'Apagar')) return;
-    if (await send('power', 'OFF')) setPending('power', false);
+    if (!await confirmDlg(denied ? '¿Programar el apagado?' : '¿Apagar la estufa?', 'Se iniciará la secuencia de apagado.' + extra, denied ? 'Programar' : 'Apagar')) return;
+    if (await send('power', 'OFF') && !denied) setPending('power', false);
   } else {
-    if (!await confirmDlg('¿Encender la estufa?', 'Se iniciará la secuencia de encendido.', 'Encender')) return;
-    if (await send('power', 'ON')) setPending('power', true);
+    const opts = await startDlg();
+    if (!opts) return;
+    // Firmware older than 2.2 does not know the JSON form (no desiredPower in its state)
+    const modern = S.desiredPower !== undefined;
+    const payload = modern ? JSON.stringify({ on: true, level: opts.level, timer: opts.timer }) : 'ON';
+    if (await send('power', payload)) {
+      setPending('power', true);
+      if (modern && opts.level) setPending('level', opts.level);
+    }
   }
   render();
 }
+function startDlg() {
+  return new Promise(res => {
+    const o = { level: (S && S.desiredPower) || (S && S.power) || 3, timer: 0 };
+    const draw = () => {
+      $('#sPower').innerHTML = [1, 2, 3, 4, 5].map(p => `<button data-p="${p}" class="${o.level === p ? 'on' : ''}">${p}</button>`).join('');
+      document.querySelectorAll('#sTimer .chip').forEach(c => c.classList.toggle('sel', +c.dataset.min === o.timer));
+    };
+    const d = $('#dlgStart');
+    $('#sPower').onclick = e => { const b = e.target.closest('button'); if (b) { o.level = +b.dataset.p; draw(); } };
+    $('#sTimer').onclick = e => { const c = e.target.closest('.chip'); if (c) { o.timer = +c.dataset.min; draw(); } };
+    let done = false;
+    const fin = v => { if (!done) { done = true; res(v); } d.close(); };
+    $('#sYes').onclick = () => fin(o);
+    $('#sNo').onclick = () => fin(null);
+    d.onclose = () => fin(null);
+    draw();
+    d.showModal();
+  });
+}
 async function setLevel(n) {
-  if (!S || !S.on || n === S.power) return;
+  if (!S || n === shownLevel()) return;
+  if (!S.on && S.desiredPower === undefined) { toast('Con este firmware la potencia solo se cambia con la estufa encendida', 'warn'); return; }
   if (await send('level', n)) setPending('level', n);
   render();
 }
+function shownLevel() { return S.on ? S.power : (S.desiredPower || S.power); }
 async function setTimer(min) {
   if (!S || !S.on) return;
+  if (min === 0 && pending.power && !pending.power.want) delete pending.power;  // timer cancelled: nothing is shutting down
   if (await send('timer', min)) setPending('timer', min);
   render();
 }
@@ -344,16 +412,23 @@ function render() {
   if (!S) return;
 
   if (pending.power && S.on === pending.power.want) delete pending.power;
-  if (pending.level && S.power === pending.level.want && !S.adjusting) delete pending.level;
+  // A shutdown that the stove cannot do yet (minimum on-time) is only an auto-off timer, not "shutting down"
+  if (pending.power && !pending.power.want && S.on && !S.canShutdown) delete pending.power;
+  const curLevel = shownLevel();
+  if (pending.level && curLevel === pending.level.want && !S.adjusting) delete pending.level;
   if (pending.timer && ((pending.timer.want === 0) === (S.timerMin === 0))) delete pending.timer;
 
   document.body.className = document.body.className.replace(/st-\w+/g, '').trim() + ' ' + stateClass(S.state);
   $('#stateName').textContent = S.stateName;
+  const lcd = $('#lcd');
+  lcd.hidden = !S.display;
+  lcd.textContent = S.display || '';
   $('#temp').textContent = Number(S.temp).toFixed(1);
 
   let sub = '';
   if (S.comm === false) sub = 'Sin comunicación con la estufa: se muestran los últimos datos';
   else if (S.alarm) sub = 'Revisa la estufa. Puedes apagarla desde aquí.';
+  else if (S.on && !S.canShutdown && S.timerMin > 0 && S.safeOffInMin > 0) sub = `Apagado programado en ${fmtMin(S.timerMin)} (tiempo mínimo de seguridad)`;
   else if (S.on && !S.canShutdown && S.safeOffInMin > 0) sub = `Apagado seguro disponible en ${S.safeOffInMin} min`;
   else if (S.on && S.timerMin > 0) sub = `Se apagará en ${fmtMin(S.timerMin)}`;
   else if (S.state === 5) sub = 'Limpieza periódica del brasero';
@@ -363,22 +438,22 @@ function render() {
 
   const bp = $('#btnPower');
   const pp = isPending('power');
-  bp.disabled = pp || !devOnline || linkState !== 'ok';
+  bp.disabled = pp || !devOnline || linkState !== 'ok' || S.state === 6;
   bp.className = 'bigbtn' + (S.on ? ' stop' : '');
   bp.innerHTML = pp ? '<i class="spin"></i>' + (pending.power.want ? 'Encendiendo…' : 'Apagando…')
-                    : (S.on ? '⏻ Apagar' : '🔥 Encender');
+                    : (S.on ? ICON_POWER + ' Apagar' : ICON_FIRE + ' Encender');
 
   const seg = $('#seg');
   if (!seg.children.length) for (let i = 1; i <= 5; i++) { const b = document.createElement('button'); b.dataset.p = i; b.textContent = i; seg.appendChild(b); }
   const lp = isPending('level');
   [...seg.children].forEach(b => {
     const p = +b.dataset.p;
-    b.className = (p === S.power && S.on ? 'on' : '') + (lp && pending.level.want === p ? ' wait' : '');
-    b.disabled = !S.on || S.adjusting || lp;
+    b.className = (p === curLevel ? 'on' : '') + (lp && pending.level.want === p ? ' wait' : '');
+    b.disabled = S.adjusting || lp;
   });
-  $('#powerVal').textContent = S.on ? 'Nivel ' + S.power : '';
-  $('#powerHint').textContent = !S.on ? 'Enciende la estufa para cambiar la potencia.'
-    : (S.adjusting || lp) ? 'Ajustando potencia… tarda unos segundos.' : '';
+  $('#powerVal').textContent = S.on ? 'Nivel ' + S.power : (curLevel ? 'Para el próximo encendido: ' + curLevel : '');
+  $('#powerHint').textContent = (S.adjusting || lp) ? 'Ajustando potencia… tarda unos segundos.'
+    : !S.on ? 'Con la estufa apagada se guarda y se usa en el próximo encendido.' : '';
 
   $('#timerVal').textContent = S.timerMin > 0 ? fmtMin(S.timerMin) : 'Sin programar';
   $('#timerSub').textContent = S.timerMin > 0 ? 'restantes' : (S.on ? 'elige cuándo apagar' : 'solo con la estufa encendida');
@@ -444,22 +519,81 @@ function onState(j) {
   S = j; lastMsg = Date.now();
   if (S.event) {
     if (lastEvent === null) lastEvent = S.event.id;
-    else if (S.event.id !== lastEvent) { lastEvent = S.event.id; if (S.event.msg) toast(S.event.msg, S.event.level); }
+    else if (S.event.id !== lastEvent) {
+      lastEvent = S.event.id;
+      if (S.event.msg) {
+        toast(S.event.msg, S.event.level);
+        if (/denegad/i.test(S.event.msg) && pending.power && !pending.power.want) delete pending.power;
+        notifyAlarm(S.event);
+      }
+    }
   }
+  pushHist(Number(S.temp), S.on ? 1 : 0);
   render();
+  drawChart();
 }
 function onSchedule(j) { SCH = j; renderSchedule(); }
 
+/* ---------- temperature history (last 6 h) ---------- */
+function pushHist(temp, on) {
+  if (!isFinite(temp) || (temp === 0 && S && S.comm === false)) return;
+  const now = Date.now();
+  const last = HIST[HIST.length - 1];
+  if (last && now - last[0] < 55000) return;
+  HIST.push([now, temp, on]);
+  HIST = HIST.filter(p => now - p[0] <= HIST_MS);
+  if (mode === 'mqtt') { try { localStorage.setItem('hist', JSON.stringify(HIST)); } catch {} }
+}
+function loadHist() {
+  try { HIST = (JSON.parse(localStorage.getItem('hist')) || []).filter(p => Date.now() - p[0] <= HIST_MS); } catch { HIST = []; }
+}
+async function seedHistFromDevice() {
+  try {
+    const h = await (await fetch('api/history', { cache: 'no-store' })).json();
+    const now = Date.now();
+    HIST = h.samples.filter(s => s[1] > 0 || (s[4] & 1)).map(s => [now - s[0] * 1000, s[1], (s[4] & 2) ? 1 : 0]);
+    drawChart();
+  } catch {}
+}
+function drawChart() {
+  const svg = $('#chart');
+  if (HIST.length < 2) { svg.innerHTML = ''; $('#chartRange').textContent = HIST.length ? '' : 'recogiendo datos…'; $('#chartFrom').textContent = ''; return; }
+  const W = 320, H = 90, P = 6;
+  const t0 = HIST[0][0], t1 = Math.max(HIST[HIST.length - 1][0], t0 + 60000);
+  let lo = Math.min(...HIST.map(p => p[1])), hi = Math.max(...HIST.map(p => p[1]));
+  if (hi - lo < 2) { const m = (hi + lo) / 2; lo = m - 1; hi = m + 1; }
+  const x = t => ((t - t0) / (t1 - t0)) * W;
+  const y = v => H - P - ((v - lo) / (hi - lo)) * (H - 2 * P);
+  let line = '', bands = '', bandStart = null;
+  HIST.forEach((p, i) => {
+    line += (i ? 'L' : 'M') + x(p[0]).toFixed(1) + ' ' + y(p[1]).toFixed(1);
+    if (p[2] && bandStart === null) bandStart = p[0];
+    if ((!p[2] || i === HIST.length - 1) && bandStart !== null) {
+      bands += `<rect class="on" x="${x(bandStart).toFixed(1)}" y="0" width="${Math.max(1, x(p[0]) - x(bandStart)).toFixed(1)}" height="${H}"/>`;
+      bandStart = null;
+    }
+  });
+  const area = line + `L${W} ${H}L0 ${H}Z`;
+  svg.innerHTML = `<defs><linearGradient id="cg" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#ffb347"/><stop offset="1" stop-color="#ffb347" stop-opacity="0"/></linearGradient></defs>${bands}<path class="area" d="${area}"/><path class="line" d="${line}"/>`;
+  $('#chartRange').textContent = `${lo.toFixed(1)}° – ${hi.toFixed(1)}°`;
+  const mins = Math.round((t1 - t0) / 60000);
+  $('#chartFrom').textContent = mins >= 90 ? `hace ${Math.round(mins / 60)} h` : `hace ${mins} min`;
+}
+
+/* ---------- alarm notifications (only while the page is open) ---------- */
+function notifyAlarm(ev) {
+  if (!notifyOn || ev.level !== 'error' || !('Notification' in window) || Notification.permission !== 'granted') return;
+  try { new Notification('Estufa de pellets', { body: ev.msg, icon: 'icon.svg', tag: 'estufa-' + ev.id }); } catch {}
+}
+function updateNotifyBtn() {
+  const b = $('#btnNotify');
+  if (!('Notification' in window)) { b.hidden = true; return; }
+  b.style.opacity = notifyOn && Notification.permission === 'granted' ? 1 : .45;
+  b.title = notifyOn ? 'Avisos de alarma activados en este dispositivo (solo con la página abierta)' : 'Activar avisos de alarma en este dispositivo';
+}
+
 /* ---------- transports ---------- */
 const Local = {
-  async probe() {
-    try {
-      const r = await fetch('api/state', { cache: 'no-store', signal: AbortSignal.timeout(2500) });
-      if (!r.ok) return false;
-      const j = await r.json();
-      return j && typeof j.state === 'number';
-    } catch { return false; }
-  },
   start() {
     let n = 0;
     const tick = async () => {
@@ -471,9 +605,10 @@ const Local = {
         devOnline = true;
         if (linkState !== 'ok') setLink('ok', 'local');
       } catch { setLink('bad', 'sin enlace'); }
-      setTimeout(tick, 2000);
+      setTimeout(tick, 3000);
     };
     setLink('ok', 'local');
+    seedHistFromDevice();
     tick();
   },
   async send(cmd, payload) {
@@ -525,6 +660,18 @@ const Mqtt = {
 
 /* ---------- UI wiring ---------- */
 $('#btnPower').onclick = togglePower;
+$('#btnNotify').onclick = async () => {
+  if (!('Notification' in window)) return;
+  if (notifyOn) { notifyOn = false; localStorage.setItem('notify', '0'); toast('Avisos desactivados en este dispositivo'); }
+  else {
+    const perm = Notification.permission === 'granted' ? 'granted' : await Notification.requestPermission();
+    notifyOn = perm === 'granted';
+    localStorage.setItem('notify', notifyOn ? '1' : '0');
+    toast(notifyOn ? 'Avisos de alarma activados (con la página abierta)' : 'Permiso de notificaciones denegado', notifyOn ? '' : 'warn');
+  }
+  updateNotifyBtn();
+};
+updateNotifyBtn();
 $('#seg').onclick = e => { const b = e.target.closest('button'); if (b) setLevel(+b.dataset.p); };
 $('#timerChips').onclick = e => {
   const c = e.target.closest('.chip'); if (!c || c.disabled) return;
@@ -585,12 +732,16 @@ setInterval(render, 5000);
 
 /* ---------- boot ---------- */
 (async function boot() {
+  // Where the page is served decides the mode: GitHub Pages (or ?mode=mqtt) = remote over MQTT,
+  // anywhere else (the ESP32 itself) = local. Never guess from a probe: a slow first answer from
+  // the ESP32 must not silently switch the dashboard to remote mode.
   const forced = new URLSearchParams(location.search).get('mode');
-  const local = forced === 'mqtt' ? false : await Local.probe();
+  const remote = forced === 'mqtt' || (forced !== 'local' && /\.github\.io$/.test(location.hostname));
+  const local = !remote;
   if (local) {
     mode = 'local'; transport = Local; Local.start();
   } else {
-    mode = 'mqtt'; transport = Mqtt;
+    mode = 'mqtt'; transport = Mqtt; loadHist(); drawChart();
     const l = document.createElement('link'); l.rel = 'manifest'; l.href = 'manifest.webmanifest'; document.head.appendChild(l);
     if ('serviceWorker' in navigator && location.protocol === 'https:') navigator.serviceWorker.register('sw.js').catch(() => {});
     const cfg = Mqtt.load();

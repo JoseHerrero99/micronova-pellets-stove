@@ -1,4 +1,5 @@
 #include "StoveController.h"
+#include <Preferences.h>
 
 StoveController::StoveController():
   _comm(nullptr),
@@ -20,7 +21,52 @@ StoveController::StoveController():
 void StoveController::begin(IStoveComm* comm){
   _comm=comm;
   _stateMutex=xSemaphoreCreateMutex();
+  Preferences p;
+  if (p.begin("stove", true)){
+    uint8_t d = p.getUChar("pwr", 0);
+    if (d >= 1 && d <= 5) _desiredPower = d;
+    p.end();
+  }
   logInfo("StoveController ready.");
+}
+
+void StoveController::saveDesiredPower(uint8_t level){
+  if (level == _desiredPower) return;
+  _desiredPower = level;
+  Preferences p;
+  if (p.begin("stove", false)){
+    p.putUChar("pwr", level);
+    p.end();
+  }
+}
+
+void StoveController::setStartOptions(uint8_t power, uint32_t minutes){
+  _startPower = (power >= 1 && power <= 5) ? power : 0;
+  _startTimerMin = minutes;
+}
+
+String StoveController::displayText(){
+  String s;
+  xSemaphoreTake(_stateMutex, portMAX_DELAY);
+  s = _display;
+  xSemaphoreGive(_stateMutex);
+  return s;
+}
+
+void StoveController::refreshDisplay(){
+  char buf[DISPLAY_TEXT_LEN + 1];
+  for (int i = 0; i < DISPLAY_TEXT_LEN; i++){
+    uint8_t v;
+    if (!_comm || !_comm->readRAM(RAM_ADDR_DISPLAY + i, v)) return;  // keep the previous text
+    buf[i] = (v >= 32 && v < 127) ? (char)v : ' ';
+  }
+  buf[DISPLAY_TEXT_LEN] = 0;
+  for (int i = DISPLAY_TEXT_LEN - 1; i >= 0 && buf[i] == ' '; i--) buf[i] = 0;
+  xSemaphoreTake(_stateMutex, portMAX_DELAY);
+  strlcpy(_display, buf, sizeof(_display));
+  _displayForRaw = _rawState;
+  _lastDisplayMs = millis();
+  xSemaphoreGive(_stateMutex);
 }
 
 void StoveController::emit(const char* level, const char* text){
@@ -87,23 +133,6 @@ void StoveController::applyRawState(uint8_t raw){
     }
   }
   xSemaphoreGive(_stateMutex);
-
-  if (!changed) return;
-  char msg[80];
-  switch (ns){
-    case STOVE_ALARM_NO_PELLET:
-      emit("error", "ALARMA: la estufa se ha quedado sin pellets");
-      break;
-    case STOVE_ALARM_IGNITION_FAIL:
-      emit("error", "ALARMA: fallo de encendido");
-      break;
-    case STOVE_ALARM_OTHER:
-      snprintf(msg, sizeof(msg), "ALARMA de la estufa (código %u)", (unsigned)raw);
-      emit("error", msg);
-      break;
-    default:
-      break;
-  }
 }
 
 bool StoveController::readPower(uint8_t& level){
@@ -130,6 +159,24 @@ void StoveController::poll(){
   uint8_t p;
   readPower(p);
   updateAmbientTemp();
+
+  // The stove's own display text: refreshed when the state changes and once a minute
+  if (_displayForRaw != _rawState || millis() - _lastDisplayMs > 60000UL) refreshDisplay();
+
+  // Announce each alarm once, using the text the stove itself shows
+  StoveStatus snap = getStatusSnapshot();
+  if (stoveIsAlarm(snap.state)){
+    if (_alarmAnnouncedRaw != snap.rawStateValue){
+      _alarmAnnouncedRaw = snap.rawStateValue;
+      char msg[112];
+      String d = displayText();
+      if (d.length()) snprintf(msg, sizeof(msg), "ALARMA: %s (código %u)", d.c_str(), (unsigned)snap.rawStateValue);
+      else snprintf(msg, sizeof(msg), "ALARMA de la estufa (código %u)", (unsigned)snap.rawStateValue);
+      emit("error", msg);
+    }
+  } else {
+    _alarmAnnouncedRaw = 0xFF;
+  }
   evaluateAutoShutdown();
 }
 
@@ -167,6 +214,16 @@ bool StoveController::startStove(){
     }
   }
   if (!ok) emit("warn", "La estufa no ha respondido a la orden de encendido");
+
+  if (ok){
+    // Power for this start: the one asked with the start, otherwise the remembered one
+    uint8_t p = _startPower ? _startPower : _desiredPower;
+    if (_startPower) saveDesiredPower(_startPower);
+    if (p){ _pendingPower = p; _pendingSince = millis(); }
+    if (_startTimerMin) setAutoShutdown(_startTimerMin);
+  }
+  _startPower = 0;
+  _startTimerMin = 0;
 
   _startInProgress = false;
   return ok;
@@ -232,6 +289,7 @@ bool StoveController::scheduleEarliestSafeShutdown(uint32_t remainingMs){
 PowerResult StoveController::setPowerLevel(uint8_t level){
   if (level < 1) level = 1;
   if (level > 5) level = 5;
+  saveDesiredPower(level);  // remembered for every future start
 
   StoveRunState st = getStatusSnapshot().state;
   bool recentStart = _startRequested && (millis() - _startRequestedMs) < START_GRACE_MS;
@@ -246,7 +304,13 @@ PowerResult StoveController::setPowerLevel(uint8_t level){
     logf("Potencia %u aplazada hasta que la estufa esté funcionando.", level);
     return PowerResult::Deferred;
   }
-  return PowerResult::NotRunning;
+  if (st == STOVE_OFF){
+    // Try right away: the level is read back, so we know whether the stove accepted the keys
+    // while off. If not, it is simply applied at the next start.
+    if (applyTargetPower(level, 1, true)) return PowerResult::Ok;
+    return PowerResult::Deferred;
+  }
+  return PowerResult::Deferred;  // alarm / final cleaning: remembered for the next start
 }
 
 uint8_t StoveController::takePendingPower(){
@@ -285,15 +349,15 @@ StoveController::DebugInfo StoveController::debugInfo() const{
 }
 bool StoveController::isPowerAdjustInProgress() const{ return _powerAdjustInProgress; }
 
-bool StoveController::applyTargetPower(uint8_t target){
+bool StoveController::applyTargetPower(uint8_t target, int maxRounds, bool quiet){
   if (!_comm || _shutdownInProgress) return false;
   _powerAdjustInProgress = true;
 
   uint8_t cur;
   bool ok = readPower(cur);
-  if (!ok) emit("warn", "No se pudo leer la potencia actual de la estufa");
+  if (!ok && !quiet) emit("warn", "No se pudo leer la potencia actual de la estufa");
 
-  for (int round = 0; ok && round < POWER_MAX_ROUNDS && cur != target; round++){
+  for (int round = 0; ok && round < maxRounds && cur != target; round++){
     int delta = (int)target - (int)cur;
     int dir = delta > 0 ? 1 : -1;
     bool up = (delta > 0) != _powerKeysInverted;
@@ -314,32 +378,37 @@ bool StoveController::applyTargetPower(uint8_t target){
 
     uint8_t after;
     if (!readPower(after)){
-      emit("warn", "No se pudo verificar el cambio de potencia");
+      if (!quiet) emit("warn", "No se pudo verificar el cambio de potencia");
       ok = false;
       break;
     }
     int moved = ((int)after - (int)cur) * dir;  // levels gained in the intended direction
-    // The level moved the wrong way: this stove has the keys the other way round
-    if (moved < 0){
-      _powerKeysInverted = !_powerKeysInverted;
-      emit("warn", "Las teclas de potencia responden al revés: corrigiendo");
-    }
-    // Learn the display wake window from how many presses were really effective.
-    // Skip when the stove is at a limit, where presses are legitimately ignored.
-    int expected = (int)cur + dir * (presses - (wake ? 1 : 0));
-    if (moved >= 0 && after != 1 && after != 5 && expected >= 1 && expected <= 5){
-      int lost = presses - moved;
-      if (wake && lost == 0) _awakeWindowMs = min<uint32_t>(15000, max<uint32_t>(_awakeWindowMs, gap + 1500));
-      else if (!wake && lost == 1) _awakeWindowMs = max<uint32_t>(500, min<uint32_t>(_awakeWindowMs, gap > 1000 ? gap - 500 : 500));
+    // What the keys do while the stove is off may differ, so only learn from a running stove
+    if (!quiet){
+      // The level moved the wrong way: this stove has the keys the other way round
+      if (moved < 0){
+        _powerKeysInverted = !_powerKeysInverted;
+        emit("warn", "Las teclas de potencia responden al revés: corrigiendo");
+      }
+      // Learn the display wake window from how many presses were really effective.
+      // Skip when the stove is at a limit, where presses are legitimately ignored.
+      int expected = (int)cur + dir * (presses - (wake ? 1 : 0));
+      if (moved >= 0 && after != 1 && after != 5 && expected >= 1 && expected <= 5){
+        int lost = presses - moved;
+        if (wake && lost == 0) _awakeWindowMs = min<uint32_t>(15000, max<uint32_t>(_awakeWindowMs, gap + 1500));
+        else if (!wake && lost == 1) _awakeWindowMs = max<uint32_t>(500, min<uint32_t>(_awakeWindowMs, gap > 1000 ? gap - 500 : 500));
+      }
     }
     cur = after;
   }
 
   _powerAdjustInProgress = false;
   if (ok && cur != target){
-    char msg[80];
-    snprintf(msg, sizeof(msg), "No se pudo ajustar la potencia a %u (queda en %u)", target, cur);
-    emit("warn", msg);
+    if (!quiet){
+      char msg[80];
+      snprintf(msg, sizeof(msg), "No se pudo ajustar la potencia a %u (queda en %u)", target, cur);
+      emit("warn", msg);
+    }
     return false;
   }
   return ok;

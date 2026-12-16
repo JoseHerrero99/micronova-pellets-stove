@@ -25,6 +25,7 @@ void taskComm(void* param) {
         if (xQueueReceive(gCommandQueue, &cmd, portMAX_DELAY) == pdTRUE) {
             switch (cmd.type) {
                 case Command::START:
+                    if (cmd.power || cmd.minutes) gController.setStartOptions(cmd.power, cmd.minutes);
                     if (gController.startStove()) Telemetry::pushEvent("info", "Encendido confirmado");
                     break;
                     
@@ -57,13 +58,12 @@ void taskComm(void* param) {
                 case Command::SET_POWER:
                     switch (gController.setPowerLevel(cmd.power)) {
                         case PowerResult::Deferred:
-                            Telemetry::pushEvent("info", "La potencia se aplicará cuando la estufa esté funcionando");
-                            break;
-                        case PowerResult::NotRunning:
-                            Telemetry::pushEvent("warn", "No se puede cambiar la potencia: la estufa no está en marcha");
+                            Telemetry::pushEvent("info", gController.isOn()
+                                ? "La potencia se aplicará cuando la estufa esté funcionando"
+                                : "Potencia guardada: se aplicará al encender");
                             break;
                         default:
-                            break;  // Ok / Failed: nothing more to say (failures are reported by the controller)
+                            break;  // Ok / Failed: failures are reported by the controller
                     }
                     break;
                     
@@ -117,8 +117,8 @@ static void evaluateMinute(time_t when) {
     uint8_t day = (info.tm_wday == 0) ? 7 : (uint8_t)info.tm_wday;
     gScheduler.evaluate(day, info.tm_hour, info.tm_min, gController.isOn(),
         [](uint8_t targetPower) {
-            cmdStart();
-            cmdSetPower(targetPower);
+            if (gController.isOn()) cmdSetPower(targetPower);
+            else cmdStart(targetPower);
             Telemetry::pushEvent("info", "Programación semanal: encendiendo");
         }
     );

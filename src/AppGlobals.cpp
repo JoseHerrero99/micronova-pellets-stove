@@ -29,8 +29,8 @@ bool sendCommand(const Command& c) {
     return xQueueSend(gCommandQueue, &c, pdMS_TO_TICKS(100)) == pdTRUE;
 }
 
-bool cmdStart() {
-    Command c; c.type = Command::START;
+bool cmdStart(uint8_t power, uint32_t minutes) {
+    Command c; c.type = Command::START; c.power = power; c.minutes = minutes;
     return sendCommand(c);
 }
 

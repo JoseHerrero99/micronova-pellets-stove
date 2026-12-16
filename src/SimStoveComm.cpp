@@ -48,7 +48,17 @@ bool SimStoveComm::readRAM(uint8_t address, uint8_t& value){
     case RAM_ADDR_STATE:          value = _state; break;
     case RAM_ADDR_AMBIENT_TEMP:   value = (uint8_t)constrain((int)(ambientTempCalc() * 2.0f), 0, 255); break;
     case RAM_ADDR_POWER_FEEDBACK: value = _power; break;
-    default:                      value = 0; break;
+    default:
+      if (address >= RAM_ADDR_DISPLAY && address < RAM_ADDR_DISPLAY + DISPLAY_TEXT_LEN) {
+        static const char* const names[] = {"APAGADO", "ENCENDIENDO", "ESPERA  WAIT", "ENCENDIDO", "TRABAJANDO",
+                                            "LIMPIEZA", "APAGANDO", "STANDBY", "SIN PELLET", "FALLO ENCENDIDO", "ALARMA"};
+        const char* n = _state <= 10 ? names[_state] : "ALARMA";
+        size_t i = address - RAM_ADDR_DISPLAY;
+        value = i < strlen(n) ? (uint8_t)n[i] : ' ';
+      } else {
+        value = 0;
+      }
+      break;
   }
   _stats.ok++;
   _stats.lastOkMs = millis() ? millis() : 1;

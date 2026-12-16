@@ -23,7 +23,7 @@
 // ============================================================================
 
 /** @brief Firmware version shown in the UI and MQTT state */
-#define FW_VERSION "2.1.0"
+#define FW_VERSION "2.2.0"
 
 /** @brief Default POSIX timezone string (Europe/Madrid) used by the scheduler */
 #define DEFAULT_TIMEZONE "CET-1CEST,M3.5.0,M10.5.0/3"
@@ -147,6 +147,12 @@
  * The power level returned is typically 1-5 representing the current flame intensity.
  */
 #define RAM_ADDR_POWER_FEEDBACK 0xB9
+
+/** @brief RAM address of the first character of the stove's own display text ("APAGADO", "ESPERA  WAIT"...) */
+#define RAM_ADDR_DISPLAY        0xBA
+
+/** @brief Number of characters of the display text (addresses 0xBA..0xC9) */
+#define DISPLAY_TEXT_LEN        16
 
 /** 
  * @brief RAM address for sending commands to the stove
