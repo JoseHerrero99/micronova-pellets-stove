@@ -153,6 +153,13 @@ String diagJson() {
   mq["host"] = st.mqttHost;
   mq["user"] = st.mqttUser;
   mq["base"] = st.baseTopic;
+  mq["loopStalledMs"] = gMqtt.stalledMs();
+  mq["publishOk"] = gMqtt.publishOk();
+  mq["publishFail"] = gMqtt.publishFail();
+  mq["reconnects"] = gMqtt.reconnects();
+  mq["echoAgoMs"] = gMqtt.echoAgoMs();
+  mq["clientState"] = gMqtt.clientState();
+  mq["lastPublishOkAgoMs"] = gMqtt.lastPublishOkAgoMs();
   doc["webPasswordSet"] = st.webPass.length() > 0;
 
   JsonObject tm = doc["time"].to<JsonObject>();

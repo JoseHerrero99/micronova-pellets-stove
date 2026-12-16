@@ -45,6 +45,16 @@ public:
 
   bool connected() { return _mqtt.connected(); }
 
+  /** @brief Milliseconds since the MQTT task last started an iteration (a stuck task shows up as a large value) */
+  uint32_t stalledMs() const { return _configured ? millis() - _loopStamp : 0; }
+
+  uint32_t publishOk() const { return _pubOk; }
+  uint32_t publishFail() const { return _pubFail; }
+  uint32_t lastPublishOkAgoMs() const { return _lastPublishOkMs ? millis() - _lastPublishOkMs : 0; }
+  uint32_t reconnects() const { return _reconnects; }
+  uint32_t echoAgoMs() const { return _lastHbRxMs ? millis() - _lastHbRxMs : 0; }
+  int clientState() { return _mqtt.state(); }
+
   /** @brief Short human-readable connection status */
   String statusText() const { return String(_status); }
 
@@ -59,6 +69,16 @@ private:
   bool _useTls = true;
   bool _configured = false;
   volatile uint32_t _pausedUntilMs = 0;
+  volatile uint32_t _loopStamp = 0;
+  uint32_t _pubOk = 0;
+  uint32_t _pubFail = 0;
+  uint32_t _lastPublishOkMs = 0;
+  uint32_t _connectedAtMs = 0;
+  bool _postConnectPending = false;
+  uint32_t _lastHbTxMs = 0;
+  volatile uint32_t _lastHbRxMs = 0;
+  uint32_t _reconnects = 0;
+  bool pub(const char* t, const char* payload, bool retain);
 
   uint32_t _nextAttemptMs = 0;
   uint32_t _backoffMs = 5000;

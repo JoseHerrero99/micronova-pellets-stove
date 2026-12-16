@@ -33,6 +33,8 @@ void MqttBridge::reconfigure() {
   const DeviceSettings& s = gSettings.get();
   _configured = gSettings.mqttEnabled();
   _base = s.baseTopic;
+  // Fixed id: a reconnecting device takes over its own old session, so the broker never keeps
+  // a zombie whose last-will would later overwrite the "online" status.
   _clientId = String("micronova-") + gSettings.deviceId();
   _useTls = s.mqttPort != 1883;
   _backoffMs = 5000;
@@ -93,16 +95,31 @@ void MqttBridge::onConnected() {
   strlcpy(_status, "conectado", sizeof(_status));
   logInfo("[MQTT] Conectado.");
   String setTopic = topic("set/#");
-  _mqtt.subscribe(setTopic.c_str(), 1);
+  bool sub = _mqtt.subscribe(setTopic.c_str(), 1);
+  bool subHb = _mqtt.subscribe(topic("hb").c_str(), 0);
+  logf("[MQTT] suscripcion %s", (sub && subHb) ? "ok" : "FALLO");
+  _connectedAtMs = millis();
+  _postConnectPending = true;
+  _lastHbRxMs = 0;
+  _lastHbTxMs = 0;
   // Retained messages arrive right after subscribing; never act on them.
   _ignoreCmdUntilMs = millis() + 1500;
 
   publishDiscovery();
-  _mqtt.publish(topic("availability").c_str(), "online", true);
+  logf("[MQTT] discovery publicado (ok=%lu fallos=%lu)", (unsigned long)_pubOk, (unsigned long)_pubFail);
+  bool on = pub(topic("availability").c_str(), "online", true);
+  logf("[MQTT] online %s", on ? "publicado" : "FALLO");
   _lastEventId = Telemetry::eventId();
   _lastStable = "";
   _lastSchedule = "";
   _forcePublish = true;
+}
+
+bool MqttBridge::pub(const char* t, const char* payload, bool retain) {
+  bool ok = _mqtt.publish(t, payload, retain);
+  if (ok) { _pubOk++; _lastPublishOkMs = millis(); }
+  else { _pubFail++; if (_pubFail <= 5 || _pubFail % 50 == 0) logf("[MQTT] publish fallo en %s (len %u, conectado=%d)", t, (unsigned)strlen(payload), (int)_mqtt.connected()); }
+  return ok;
 }
 
 void MqttBridge::publishDiscoveryEntity(const char* component, const char* objectId, JsonDocument& doc) {
@@ -122,7 +139,7 @@ void MqttBridge::publishDiscoveryEntity(const char* component, const char* objec
   String payload;
   serializeJson(doc, payload);
   String t = String("homeassistant/") + component + "/" + uid + "/" + objectId + "/config";
-  _mqtt.publish(t.c_str(), payload.c_str(), true);
+  pub(t.c_str(), payload.c_str(), true);
 }
 
 void MqttBridge::publishDiscovery() {
@@ -212,11 +229,15 @@ void MqttBridge::publishDiscovery() {
 
 void MqttBridge::publishState() {
   String full = Telemetry::stateJson(false);
-  _mqtt.publish(topic("state").c_str(), full.c_str(), true);
+  // Availability is re-asserted with every state: the broker may publish the previous session's
+  // last-will ("offline") a moment after our "online" when a rebooted device takes its session over
+  pub(topic("availability").c_str(), "online", true);
+  pub(topic("state").c_str(), full.c_str(), true);
   _lastPublishMs = millis();
 }
 
 void MqttBridge::loop() {
+  _loopStamp = millis();
   if (!_configured) return;
 
   if (WiFi.status() != WL_CONNECTED) {
@@ -234,6 +255,30 @@ void MqttBridge::loop() {
   _mqtt.loop();
   if (!_mqtt.connected()) return;
 
+  // Loopback heartbeat: the device publishes to a topic it is subscribed to. If the echo does not
+  // come back, the connection is a zombie (looks connected, carries nothing) and is rebuilt.
+  if (now - _lastHbTxMs > 20000UL) {
+    _lastHbTxMs = now;
+    _mqtt.publish(topic("hb").c_str(), "1", false);
+  }
+  uint32_t ref = _lastHbRxMs ? _lastHbRxMs : _connectedAtMs;
+  now = millis();  // the echo callback runs inside loop(), after `now` was first read
+  if (_postConnectPending && (int32_t)(now - _connectedAtMs) > 5000) {
+    _postConnectPending = false;
+    _forcePublish = true;  // second "online" + state, after the old session's last-will has landed
+  }
+  if ((int32_t)(now - ref) > 70000) {
+    _reconnects++;
+    logf("[MQTT] sin eco del broker en %lu s: reconecto (n=%lu, estado=%d)", (unsigned long)((now - ref) / 1000),
+         (unsigned long)_reconnects, _mqtt.state());
+    _mqtt.disconnect();
+    _tls.stop();
+    _plain.stop();
+    strlcpy(_status, "reconectando (sin eco)", sizeof(_status));
+    _nextAttemptMs = now + 2000;
+    return;
+  }
+
   if (now - _lastCheckMs < 500) return;
   _lastCheckMs = now;
 
@@ -241,7 +286,7 @@ void MqttBridge::loop() {
   if (evId != _lastEventId) {
     _lastEventId = evId;
     String ev = Telemetry::lastEventJson();
-    _mqtt.publish(topic("event").c_str(), ev.c_str(), false);
+    pub(topic("event").c_str(), ev.c_str(), false);
   }
 
   String stable = Telemetry::stateJson(true);
@@ -254,13 +299,14 @@ void MqttBridge::loop() {
 
   String sch = Telemetry::scheduleJson();
   if (_forcePublish || sch != _lastSchedule) {
-    _mqtt.publish(topic("schedule").c_str(), sch.c_str(), true);
+    pub(topic("schedule").c_str(), sch.c_str(), true);
     _lastSchedule = sch;
   }
   _forcePublish = false;
 }
 
 void MqttBridge::handleMessage(const String& t, const String& payload) {
+  if (t == topic("hb")) { _lastHbRxMs = millis(); return; }
   String prefix = _base + "/set/";
   if (!t.startsWith(prefix)) return;
   if ((int32_t)(millis() - _ignoreCmdUntilMs) < 0) {

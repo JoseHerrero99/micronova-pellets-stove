@@ -23,6 +23,9 @@ public:
   void begin();
   void loop();
 
+  /** @brief true while a chunked firmware update is in progress (do not reboot) */
+  bool updating() const { return _chunkActive; }
+
 private:
   WebServer _srv{80};
   DNSServer _dns;

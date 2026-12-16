@@ -89,5 +89,17 @@ void Application::run() {
     gWiFiMgr.maintain();
     gWeb.loop();
     History::tick();
+
+    // Supervisor: a stuck MQTT task (seen as no progress for 90 s) is not recoverable in place
+    // because of its TLS state, so reboot; never while the stove is busy or a firmware update runs
+    static uint32_t lastCheck = 0;
+    if (millis() - lastCheck > 5000) {
+        lastCheck = millis();
+        if (gMqtt.stalledMs() > 90000 && !gController.isBusy() && !gWeb.updating() && millis() > 120000) {
+            logf("[MQTT] tarea sin avanzar %lu ms: reinicio", (unsigned long)gMqtt.stalledMs());
+            delay(300);
+            ESP.restart();
+        }
+    }
     delay(5);
 }
