@@ -1,5 +1,8 @@
 #include "Telemetry.h"
 #include "AppGlobals.h"
+#include "MqttBridge.h"
+#include "Settings.h"
+#include "TaskManager.h"
 #include <ArduinoJson.h>
 #include <WiFi.h>
 #include <time.h>
@@ -105,6 +108,84 @@ String stateJson(bool stableOnly) {
     doc["clock"] = (uint32_t)nowEpoch();
     doc["heap"] = ESP.getFreeHeap();
   }
+
+  String out;
+  serializeJson(doc, out);
+  return out;
+}
+
+String diagJson() {
+  JsonDocument doc;
+  doc["build"] = String(__DATE__) + " " + __TIME__;
+  doc["sketchMd5"] = ESP.getSketchMD5();
+  doc["sketchSize"] = ESP.getSketchSize();
+  doc["fw"] = FW_VERSION;
+  doc["id"] = gSettings.deviceId();
+  doc["resetReason"] = logResetReason();
+  doc["uptime"] = millis() / 1000UL;
+#ifdef SIMULATION_MODE
+  doc["simulation"] = true;
+#else
+  doc["simulation"] = false;
+#endif
+
+  JsonObject mem = doc["memory"].to<JsonObject>();
+  mem["heapFree"] = ESP.getFreeHeap();
+  mem["heapMin"] = ESP.getMinFreeHeap();
+  mem["heapMaxBlock"] = ESP.getMaxAllocHeap();
+  fillTaskStackInfo(mem["stackFreeBytes"].to<JsonObject>());
+
+  JsonObject wifi = doc["wifi"].to<JsonObject>();
+  wifi["connected"] = WiFi.status() == WL_CONNECTED;
+  wifi["ssid"] = WiFi.SSID();
+  wifi["rssi"] = WiFi.RSSI();
+  wifi["channel"] = WiFi.channel();
+  wifi["ip"] = WiFi.localIP().toString();
+  wifi["mac"] = WiFi.macAddress();
+
+  const DeviceSettings& st = gSettings.get();
+  JsonObject mq = doc["mqtt"].to<JsonObject>();
+  mq["enabled"] = gSettings.mqttEnabled();
+  mq["connected"] = gMqtt.connected();
+  mq["status"] = gMqtt.statusText();
+  mq["host"] = st.mqttHost;
+  mq["user"] = st.mqttUser;
+  mq["base"] = st.baseTopic;
+  doc["webPasswordSet"] = st.webPass.length() > 0;
+
+  JsonObject tm = doc["time"].to<JsonObject>();
+  tm["clock"] = (uint32_t)nowEpoch();
+  tm["timezone"] = st.timezone;
+
+  CommStats cs = gComm.stats();
+  JsonObject comm = doc["comm"].to<JsonObject>();
+  comm["reads"] = cs.reads;
+  comm["ok"] = cs.ok;
+  comm["retries"] = cs.retries;
+  comm["timeouts"] = cs.timeouts;
+  comm["badChecksum"] = cs.badChecksum;
+  comm["extraBytes"] = cs.extraBytes;
+  comm["writes"] = cs.writes;
+  if (cs.lastOkMs) comm["lastOkAgoSec"] = (millis() - cs.lastOkMs) / 1000UL;
+
+  StoveStatus s = gController.getStatusSnapshot();
+  StoveController::DebugInfo d = gController.debugInfo();
+  JsonObject c = doc["controller"].to<JsonObject>();
+  c["state"] = (int)s.state;
+  c["raw"] = s.rawStateValue;
+  c["on"] = gController.isOn();
+  c["power"] = s.powerLevel;
+  c["temp"] = serialized(String(s.ambientTemp, 1));
+  c["commOk"] = s.commOk;
+  c["canShutdown"] = s.canShutdown;
+  c["msSinceOn"] = s.msSinceOn;
+  c["msSinceStateChange"] = d.msSinceStateChange;
+  c["busy"] = gController.isBusy();
+  c["commFails"] = d.commFails;
+  c["pendingPower"] = d.pendingPower;
+  c["displayAwakeWindowMs"] = d.awakeWindowMs;
+  c["powerKeysInverted"] = d.keysInverted;
+  c["autoShutdownRemainingMs"] = gController.getAutoShutdownRemainingMs();
 
   String out;
   serializeJson(doc, out);

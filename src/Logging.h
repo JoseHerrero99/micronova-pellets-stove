@@ -1,43 +1,33 @@
 /**
  * @file Logging.h
- * @brief Simple logging utilities for debugging and diagnostics
- * 
- * Provides inline logging functions that output to Serial.
- * Designed for lightweight logging during development and troubleshooting.
+ * @brief Logging to the serial port AND to a ring buffer readable over the network
+ *
+ * Every line is timestamped and kept in a ring buffer that lives in RTC memory, so it
+ * survives software resets and panics: after a crash the log of the previous boot is
+ * still there (served by /api/log). A power cycle clears it.
  */
 
 #pragma once
 
 #include <Arduino.h>
 
-/**
- * @brief Log an informational message
- * @param msg Null-terminated string message to log
- * 
- * Outputs the message to Serial with a newline.
- */
-inline void logInfo(const char* msg) { 
-  Serial.println(msg); 
-}
+/** @brief Initialise the ring (keeps the previous content after a soft reset) and log the boot reason */
+void logBegin();
+
+/** @brief Text describing why the chip last reset (power-on, software, PANIC, WDT...) */
+const char* logResetReason();
+
+/** @brief Log an informational message */
+void logInfo(const char* msg);
+
+/** @brief Log a formatted message (printf-style, max ~190 characters) */
+void logf(const char* fmt, ...) __attribute__((format(printf, 1, 2)));
 
 /**
- * @brief Log a formatted message (printf-style)
- * @param fmt Format string (printf-compatible)
- * @param ... Variable arguments matching the format specifiers
- * 
- * Formats the message using vsnprintf and outputs to Serial.
- * Buffer is limited to 160 characters.
- * 
- * Example:
- * @code
- * logf("Temperature: %d°C, Power: %d", temp, power);
- * @endcode
+ * @brief Copy the log from byte offset @p since
+ * @param since offset returned as @p next by a previous call (0 = from the oldest line)
+ * @param next  receives the offset to pass next time
+ * @param truncated true when lines were overwritten before they could be read
+ * @param maxBytes upper bound for the returned text
  */
-inline void logf(const char* fmt, ...) {
-  char buf[160];
-  va_list ap;
-  va_start(ap, fmt);
-  vsnprintf(buf, sizeof(buf), fmt, ap);
-  va_end(ap);
-  Serial.println(buf);
-}
+String logSnapshot(uint32_t since, uint32_t& next, bool& truncated, size_t maxBytes = 6144);

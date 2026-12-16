@@ -175,9 +175,22 @@ Starlink usa CGNAT, así que no se pueden abrir puertos. En lugar de eso, el ESP
 
 La API local (`http://estufa.local/api/state`, `POST /api/set/<comando>`) usa los mismos comandos.
 
-### Actualización OTA
+### Actualización OTA y monitorización desde el PC
 
-Sube `.pio/build/esp32dev/firmware.bin` desde `http://estufa.local/update`, o usa `pio run -t upload --upload-port estufa.local` (ArduinoOTA). La zona horaria del programador (por defecto Europa/Madrid) se cambia en `/setup`.
+Sube `.pio/build/esp32dev/firmware.bin` desde `http://estufa.local/update` o, mejor, con el script que comprueba que la estufa no esté ocupada y verifica el MD5 del firmware nuevo:
+
+```bash
+pio run
+python tools/ota.py --host 192.168.68.84      # IP o estufa.local; --password si has puesto contraseña
+```
+
+La primera carga (o si algo sale mal) se hace por USB: `pio run -t upload`. Conviene reservar una IP fija para la estufa en el router.
+
+`python tools/stovemon.py` vigila el dispositivo y guarda en `logs/` (ignorada por git): `device.log` (log del firmware), `state.jsonl`, `diag.jsonl`, `alerts.log` (reinicios, sin comunicación con la estufa, alarmas, memoria baja…) y `status.txt` (resumen). El log del firmware se guarda en memoria RTC, así que **tras un cuelgue o reinicio sigue ahí el log del arranque anterior**.
+
+Endpoints de diagnóstico (solo lectura salvo indicación): `GET /api/diag` (memoria, pilas de tareas, WiFi, MQTT, contadores del enlace con la estufa, MD5 del firmware), `GET /api/log?since=N`, `GET /api/history` (6 h, 1 muestra/min), `POST /api/dump/start?space=ram|ee&from=0&to=255` + `GET /api/dump` (vuelca memoria de la estufa para mapearla), `POST /api/debug?on=1` (tramas crudas al log) y `POST /api/reboot`. No hay ningún endpoint que escriba direcciones arbitrarias en la estufa.
+
+> **Seguridad**: sin contraseña de la web (`/setup`), cualquiera en tu WiFi puede usar estos endpoints y actualizar el firmware. Ponla si compartes la red con invitados; las herramientas la aceptan con `--password`.
 
 > **Migración desde Blynk**: la versión anterior usaba Blynk y fijaba la hora en UTC, por lo que las programaciones se disparaban con la hora UTC. Ahora usan la zona horaria configurada. Las programaciones se guardan en memoria no volátil y sobreviven a reinicios.
 
@@ -508,9 +521,22 @@ Starlink uses CGNAT, so ports cannot be opened. Instead the ESP32 makes an *outb
 
 The local API (`http://estufa.local/api/state`, `POST /api/set/<command>`) uses the same commands.
 
-### OTA updates
+### OTA updates and monitoring from the PC
 
-Upload `.pio/build/esp32dev/firmware.bin` at `http://estufa.local/update`, or use `pio run -t upload --upload-port estufa.local` (ArduinoOTA). The scheduler timezone (Europe/Madrid by default) is changed in `/setup`.
+Upload `.pio/build/esp32dev/firmware.bin` at `http://estufa.local/update` or, better, use the script, which checks the stove is not busy and verifies the MD5 of the new firmware:
+
+```bash
+pio run
+python tools/ota.py --host 192.168.68.84      # IP or estufa.local; --password if you set one
+```
+
+The first flash (or any recovery) is done over USB: `pio run -t upload`. Reserve a fixed IP for the stove in your router.
+
+`python tools/stovemon.py` watches the device and writes to `logs/` (git-ignored): `device.log` (firmware log), `state.jsonl`, `diag.jsonl`, `alerts.log` (reboots, no communication with the stove, alarms, low memory…) and `status.txt` (summary). The firmware log is kept in RTC memory, so **after a hang or reboot the log of the previous boot is still there**.
+
+Diagnostic endpoints (read-only unless noted): `GET /api/diag` (memory, task stacks, WiFi, MQTT, stove-link counters, firmware MD5), `GET /api/log?since=N`, `GET /api/history` (6 h, 1 sample/min), `POST /api/dump/start?space=ram|ee&from=0&to=255` + `GET /api/dump` (reads stove memory to map it), `POST /api/debug?on=1` (raw frames into the log) and `POST /api/reboot`. There is no endpoint that writes arbitrary addresses to the stove.
+
+> **Security**: without a web password (`/setup`), anyone on your WiFi can use these endpoints and update the firmware. Set one if guests share the network; the tools accept it with `--password`.
 
 > **Migrating from Blynk**: the previous version used Blynk and set the clock to UTC, so schedules fired at UTC time. They now use the configured timezone. Schedules are stored in non-volatile memory and survive reboots.
 

@@ -23,7 +23,7 @@
 // ============================================================================
 
 /** @brief Firmware version shown in the UI and MQTT state */
-#define FW_VERSION "2.0.0"
+#define FW_VERSION "2.1.0"
 
 /** @brief Default POSIX timezone string (Europe/Madrid) used by the scheduler */
 #define DEFAULT_TIMEZONE "CET-1CEST,M3.5.0,M10.5.0/3"

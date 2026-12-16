@@ -29,6 +29,8 @@ private:
   bool _dnsRunning = false;
   uint32_t _restartAtMs = 0;
   bool _otaOk = false;
+  bool _otaRefused = false;
+  uint32_t _otaBytes = 0;
 
   bool authorized();
   void sendJson(int code, const String& body);

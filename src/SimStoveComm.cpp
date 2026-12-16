@@ -63,7 +63,7 @@ bool SimStoveComm::readEEPROM(uint8_t address, uint8_t& value){
 
 void SimStoveComm::writeRAM(uint8_t address, uint8_t data){
   _stats.writes++;
-  if (_debug) Serial.printf("[sim] WR 0x%02X = 0x%02X\n", address, data);
+  if (_debug) logf("[sim] WR 0x%02X = 0x%02X", address, data);
   if (_failureMode) return;
 
   if (address == RAM_ADDR_STATE && data == STOVE_STATE_TURN_ON){

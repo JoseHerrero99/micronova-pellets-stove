@@ -144,9 +144,19 @@ void taskScheduler(void* param) {
     }
 }
 
+static TaskHandle_t sTerminal, sComm, sPoll, sSched;
+
+void fillTaskStackInfo(JsonObject obj) {
+    obj["terminal"] = sTerminal ? uxTaskGetStackHighWaterMark(sTerminal) : 0;
+    obj["comm"] = sComm ? uxTaskGetStackHighWaterMark(sComm) : 0;
+    obj["poll"] = sPoll ? uxTaskGetStackHighWaterMark(sPoll) : 0;
+    obj["scheduler"] = sSched ? uxTaskGetStackHighWaterMark(sSched) : 0;
+    obj["loop"] = uxTaskGetStackHighWaterMark(nullptr);
+}
+
 void createAllTasks() {
-    xTaskCreatePinnedToCore(taskTerminal, "TaskTerminal", TASK_STACK_CTRL, nullptr, TASK_PRIO_CTRL, nullptr, 1);
-    xTaskCreatePinnedToCore(taskComm, "TaskComm", TASK_STACK_COMM, nullptr, TASK_PRIO_COMM, nullptr, 1);
-    xTaskCreatePinnedToCore(taskPoll, "TaskPoll", TASK_STACK_POLL, nullptr, TASK_PRIO_POLL, nullptr, 1);
-    xTaskCreatePinnedToCore(taskScheduler, "TaskScheduler", TASK_STACK_SCHED, nullptr, TASK_PRIO_SCHED, nullptr, 1);
+    xTaskCreatePinnedToCore(taskTerminal, "TaskTerminal", TASK_STACK_CTRL, nullptr, TASK_PRIO_CTRL, &sTerminal, 1);
+    xTaskCreatePinnedToCore(taskComm, "TaskComm", TASK_STACK_COMM, nullptr, TASK_PRIO_COMM, &sComm, 1);
+    xTaskCreatePinnedToCore(taskPoll, "TaskPoll", TASK_STACK_POLL, nullptr, TASK_PRIO_POLL, &sPoll, 1);
+    xTaskCreatePinnedToCore(taskScheduler, "TaskScheduler", TASK_STACK_SCHED, nullptr, TASK_PRIO_SCHED, &sSched, 1);
 }

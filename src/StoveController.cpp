@@ -269,6 +269,20 @@ uint8_t StoveController::takePendingPower(){
 }
 
 uint8_t StoveController::getPowerLevel() const{ return _physicalPower; }
+
+StoveController::DebugInfo StoveController::debugInfo() const{
+  DebugInfo d;
+  d.awakeWindowMs = _awakeWindowMs;
+  d.keysInverted = _powerKeysInverted;
+  d.pendingPower = _pendingPower;
+  d.startRequested = _startRequested;
+  d.commFails = _commFails;
+  d.shutdownInProgress = _shutdownInProgress;
+  d.startInProgress = _startInProgress;
+  d.powerAdjustInProgress = _powerAdjustInProgress;
+  d.msSinceStateChange = _haveState ? millis() - _lastStateChangeMillis : 0;
+  return d;
+}
 bool StoveController::isPowerAdjustInProgress() const{ return _powerAdjustInProgress; }
 
 bool StoveController::applyTargetPower(uint8_t target){

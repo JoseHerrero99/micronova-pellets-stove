@@ -35,4 +35,7 @@ String stateJson(bool stableOnly = false);
 /** @brief Scheduler configuration as JSON */
 String scheduleJson();
 
+/** @brief Everything useful to analyse the device remotely (network, link, internals, memory) */
+String diagJson();
+
 }  // namespace Telemetry

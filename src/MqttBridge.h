@@ -36,13 +36,17 @@ public:
   /** @brief Re-read settings and reconnect (after the user changed them) */
   void reconfigure();
 
+  /** @brief Hold off connection attempts for up to 2 minutes (a TLS handshake can stall the
+   *         network during a firmware upload); pass false to resume immediately */
+  void setPaused(bool p) { _pausedUntilMs = p ? millis() + 120000UL : 0; }
+
   /** @brief Force a state + schedule publish on the next loop() */
   void requestPublish() { _forcePublish = true; }
 
   bool connected() { return _mqtt.connected(); }
 
   /** @brief Short human-readable connection status */
-  String statusText() const { return _status; }
+  String statusText() const { return String(_status); }
 
 private:
   WiFiClientSecure _tls;
@@ -51,9 +55,10 @@ private:
 
   String _base;
   String _clientId;
-  String _status = "desactivado";
+  char _status[96] = "desactivado";  // plain buffer: read from the web task while the MQTT task writes it
   bool _useTls = true;
   bool _configured = false;
+  volatile uint32_t _pausedUntilMs = 0;
 
   uint32_t _nextAttemptMs = 0;
   uint32_t _backoffMs = 5000;

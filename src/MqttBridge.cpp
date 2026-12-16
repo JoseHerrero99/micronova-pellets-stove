@@ -41,7 +41,7 @@ void MqttBridge::reconfigure() {
   _lastSchedule = "";
 
   if (!_configured) {
-    _status = "desactivado";
+    strlcpy(_status, "desactivado", sizeof(_status));
     return;
   }
   if (_useTls) {
@@ -53,14 +53,14 @@ void MqttBridge::reconfigure() {
     _mqtt.setClient(_plain);
   }
   _mqtt.setServer(s.mqttHost.c_str(), s.mqttPort);
-  _status = "conectando";
+  strlcpy(_status, "conectando", sizeof(_status));
 }
 
 void MqttBridge::tryConnect() {
   const DeviceSettings& s = gSettings.get();
 
   if (_useTls && !s.mqttInsecure && !clockValid()) {
-    _status = "esperando la hora (NTP)";
+    strlcpy(_status, "esperando la hora (NTP)", sizeof(_status));
     _nextAttemptMs = millis() + 2000;
     return;
   }
@@ -78,19 +78,19 @@ void MqttBridge::tryConnect() {
 
   int rc = _mqtt.state();
   if (rc == 4 || rc == 5) {
-    _status = "credenciales rechazadas";
+    snprintf(_status, sizeof(_status), "credenciales rechazadas (rc=%d)", rc);
   } else {
     char err[80] = "";
     if (_useTls) _tls.lastError(err, sizeof(err));
-    _status = String("sin conexion (rc=") + rc + (err[0] ? String(", ") + err : String("")) + ")";
+    snprintf(_status, sizeof(_status), "sin conexion (rc=%d%s%s)", rc, err[0] ? ", " : "", err);
   }
-  logf("[MQTT] %s", _status.c_str());
+  logf("[MQTT] %s", _status);
   _nextAttemptMs = millis() + _backoffMs;
   _backoffMs = min<uint32_t>(_backoffMs * 2, 60000);
 }
 
 void MqttBridge::onConnected() {
-  _status = "conectado";
+  strlcpy(_status, "conectado", sizeof(_status));
   logInfo("[MQTT] Conectado.");
   String setTopic = topic("set/#");
   _mqtt.subscribe(setTopic.c_str(), 1);
@@ -220,12 +220,13 @@ void MqttBridge::loop() {
   if (!_configured) return;
 
   if (WiFi.status() != WL_CONNECTED) {
-    _status = "sin WiFi";
+    strlcpy(_status, "sin WiFi", sizeof(_status));
     return;
   }
 
   uint32_t now = millis();
   if (!_mqtt.connected()) {
+    if (_pausedUntilMs && (int32_t)(_pausedUntilMs - now) > 0) return;
     if ((int32_t)(now - _nextAttemptMs) >= 0) tryConnect();
     return;
   }

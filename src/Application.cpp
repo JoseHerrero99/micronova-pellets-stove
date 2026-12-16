@@ -5,6 +5,7 @@
 
 #include "Application.h"
 #include "AppGlobals.h"
+#include "History.h"
 #include "MqttBridge.h"
 #include "Settings.h"
 #include "Telemetry.h"
@@ -18,14 +19,23 @@
 
 Application gApp;
 
+// MQTT lives in its own task: a TLS connect attempt can block for seconds and must not
+// stall the web server (OTA, monitoring) that runs in the Arduino loop task.
+static void taskMqtt(void*) {
+    while (true) {
+        gMqtt.loop();
+        vTaskDelay(pdMS_TO_TICKS(20));
+    }
+}
+
 void Application::initialize() {
+    initializeHardware();
 #ifdef SIMULATION_MODE
     logInfo("Arrancando (SIMULATION MODE)");
 #else
     logInfo("Arrancando (REAL MODE)");
 #endif
 
-    initializeHardware();
     initializeComponents();
     initializeTasks();
     initializeNetwork();
@@ -36,6 +46,7 @@ void Application::initialize() {
 
 void Application::initializeHardware() {
     Serial.begin(115200);
+    logBegin();
     gSettings.begin();
 }
 
@@ -55,6 +66,14 @@ void Application::initializeTasks() {
 }
 
 void Application::initializeNetwork() {
+    WiFi.onEvent([](arduino_event_id_t event, arduino_event_info_t info) {
+        if (event == ARDUINO_EVENT_WIFI_STA_DISCONNECTED) {
+            logf("[WiFi] desconectado (motivo %u)", (unsigned)info.wifi_sta_disconnected.reason);
+        } else if (event == ARDUINO_EVENT_WIFI_STA_GOT_IP) {
+            logf("[WiFi] IP %s", WiFi.localIP().toString().c_str());
+        }
+    });
+
     gWiFiMgr.begin();
     bool connected = gWiFiMgr.connect();
     if (!connected) gWiFiMgr.startSetupAp();
@@ -63,11 +82,12 @@ void Application::initializeNetwork() {
 
     gWeb.begin();
     gMqtt.begin();
+    xTaskCreatePinnedToCore(taskMqtt, "TaskMqtt", 10240, nullptr, 1, nullptr, 0);
 }
 
 void Application::run() {
     gWiFiMgr.maintain();
     gWeb.loop();
-    gMqtt.loop();
+    History::tick();
     delay(5);
 }

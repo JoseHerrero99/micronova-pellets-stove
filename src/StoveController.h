@@ -152,6 +152,23 @@ public:
    */
   uint8_t takePendingPower();
   
+  /** @brief true while a start, shutdown or power adjustment is running (do not reboot/OTA) */
+  bool isBusy() const { return _powerAdjustInProgress || _shutdownInProgress || _startInProgress; }
+
+  /** @brief Internal values useful for remote analysis */
+  struct DebugInfo {
+    uint32_t awakeWindowMs;
+    bool keysInverted;
+    uint8_t pendingPower;
+    bool startRequested;
+    uint8_t commFails;
+    bool shutdownInProgress;
+    bool startInProgress;
+    bool powerAdjustInProgress;
+    uint32_t msSinceStateChange;
+  };
+  DebugInfo debugInfo() const;
+
   uint8_t getPowerLevel() const;
   
   /** @brief Thread-safe snapshot of everything */

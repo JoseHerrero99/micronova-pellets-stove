@@ -1,5 +1,7 @@
 #include "WebUI.h"
 #include "AppGlobals.h"
+#include "DumpJob.h"
+#include "History.h"
 #include "MqttBridge.h"
 #include "RemoteCommands.h"
 #include "Settings.h"
@@ -74,6 +76,53 @@ void WebUI::begin() {
   });
   _srv.on("/api/info", HTTP_GET, [this]() { handleInfo(); });
   _srv.on("/api/scan", HTTP_GET, [this]() { handleScan(); });
+
+  // ---- Remote monitoring / maintenance (used by tools/stovemon.py and tools/ota.py) ----
+  _srv.on("/api/diag", HTTP_GET, [this]() {
+    if (!authorized()) return;
+    sendJson(200, Telemetry::diagJson());
+  });
+  _srv.on("/api/history", HTTP_GET, [this]() {
+    if (!authorized()) return;
+    sendJson(200, History::json());
+  });
+  _srv.on("/api/log", HTTP_GET, [this]() {
+    if (!authorized()) return;
+    uint32_t next = 0;
+    bool truncated = false;
+    String body = logSnapshot(strtoul(_srv.arg("since").c_str(), nullptr, 10), next, truncated);
+    _srv.sendHeader("Cache-Control", "no-store");
+    _srv.sendHeader("X-Next", String(next));
+    _srv.sendHeader("X-Truncated", truncated ? "1" : "0");
+    _srv.send(200, "text/plain; charset=utf-8", body);
+  });
+  _srv.on("/api/debug", HTTP_POST, [this]() {
+    if (!authorized()) return;
+    bool on = _srv.arg("on") == "1";
+    gComm.setDebug(on);
+    logf("[debug] tramas del enlace %s", on ? "ON" : "OFF");
+    sendJson(200, "{\"ok\":true}");
+  });
+  _srv.on("/api/dump/start", HTTP_POST, [this]() {
+    if (!authorized()) return;
+    bool ram = _srv.arg("space") != "ee";
+    long from = _srv.hasArg("from") ? strtol(_srv.arg("from").c_str(), nullptr, 0) : 0;
+    long to = _srv.hasArg("to") ? strtol(_srv.arg("to").c_str(), nullptr, 0) : 255;
+    if (from < 0 || to > 255 || to < from) { sendJson(400, "{\"ok\":false,\"error\":\"range\"}"); return; }
+    bool ok = DumpJob::start(ram, (uint8_t)from, (uint8_t)to);
+    sendJson(ok ? 200 : 409, ok ? "{\"ok\":true}" : "{\"ok\":false,\"error\":\"busy\"}");
+  });
+  _srv.on("/api/dump", HTTP_GET, [this]() {
+    if (!authorized()) return;
+    sendJson(200, DumpJob::json());
+  });
+  _srv.on("/api/reboot", HTTP_POST, [this]() {
+    if (!authorized()) return;
+    if (gController.isBusy()) { sendJson(409, "{\"ok\":false,\"error\":\"busy\"}"); return; }
+    logInfo("[web] reinicio solicitado");
+    sendJson(200, "{\"ok\":true}");
+    scheduleRestart(500);
+  });
 
   static const char* const cmds[] = {"power", "level", "timer", "sched/enable", "sched/entry"};
   for (const char* name : cmds) {
@@ -291,6 +340,10 @@ void WebUI::handleUpdatePage() {
 
 void WebUI::handleUpdateDone() {
   if (!authorized()) return;
+  if (_otaRefused) {
+    _srv.send(409, "text/plain", "busy: la estufa esta encendiendo, apagando o ajustando potencia; reintenta en un minuto");
+    return;
+  }
   String h = FPSTR(PAGE_HEAD);
   h += _otaOk ? F("<h1>&#9989; Firmware actualizado</h1><div class=note>Reiniciando&hellip;</div>")
               : F("<h1>&#10060; Error</h1><div class=note>La actualizaci&oacute;n ha fallado. El firmware anterior sigue activo.</div>");
@@ -307,19 +360,31 @@ void WebUI::handleUpdateUpload() {
   switch (up.status) {
     case UPLOAD_FILE_START:
       _otaOk = false;
+      _otaBytes = 0;
+      // A reboot in the middle of a start / held shutdown / power change would leave the stove half-way
+      _otaRefused = gController.isBusy();
+      if (_otaRefused) { logInfo("[OTA] rechazado: la estufa esta ocupada"); break; }
       logf("[OTA] Recibiendo %s", up.filename.c_str());
-      if (!Update.begin(UPDATE_SIZE_UNKNOWN)) Update.printError(Serial);
+      gMqtt.setPaused(true);
+      if (!Update.begin(UPDATE_SIZE_UNKNOWN)) logf("[OTA] begin fallo: %s", Update.errorString());
       break;
     case UPLOAD_FILE_WRITE:
-      if (Update.write(up.buf, up.currentSize) != up.currentSize) Update.printError(Serial);
+      if (_otaRefused) break;
+      if (Update.write(up.buf, up.currentSize) != up.currentSize) logf("[OTA] write fallo: %s", Update.errorString());
+      vTaskDelay(1);  // the upload loop never blocks: without this the idle task starves and the task watchdog resets the chip
+      if ((_otaBytes / 131072) != ((_otaBytes + up.currentSize) / 131072)) logf("[OTA] %u KB", (unsigned)((_otaBytes + up.currentSize) / 1024));
+      _otaBytes += up.currentSize;
       break;
     case UPLOAD_FILE_END:
+      if (_otaRefused) break;
       _otaOk = Update.end(true);
-      if (!_otaOk) Update.printError(Serial);
+      if (!_otaOk) { logf("[OTA] end fallo: %s", Update.errorString()); gMqtt.setPaused(false); }
       else logf("[OTA] OK, %u bytes", (unsigned)up.totalSize);
       break;
     case UPLOAD_FILE_ABORTED:
-      Update.abort();
+      logf("[OTA] abortado tras %u KB", (unsigned)(_otaBytes / 1024));
+      gMqtt.setPaused(false);
+      if (!_otaRefused) Update.abort();
       break;
   }
 }

@@ -55,9 +55,10 @@ int StoveComm::readOnce(uint8_t location, uint8_t addr, uint8_t& value){
   disableRx();
 
   if (_debug){
-    Serial.printf("[stove] RD loc=0x%02X addr=0x%02X ->", location, addr);
-    for (int i = 0; i < n; i++) Serial.printf(" %02X", buf[i]);
-    Serial.println();
+    char dbg[64];
+    int len = snprintf(dbg, sizeof(dbg), "[stove] RD loc=%02X addr=%02X ->", location, addr);
+    for (int i = 0; i < n && len < (int)sizeof(dbg) - 4; i++) len += snprintf(dbg + len, sizeof(dbg) - len, " %02X", buf[i]);
+    logInfo(dbg);
   }
 
   if (n < 2) return 1;
@@ -121,7 +122,7 @@ void StoveComm::writeToStove(uint8_t location, uint8_t address, uint8_t data){
   _serial->flush();  // keep the lock until the frame is really on the wire
   _stats.writes++;
 
-  if (_debug) Serial.printf("[stove] WR %02X %02X %02X %02X\n", frame[0], frame[1], frame[2], frame[3]);
+  if (_debug) logf("[stove] WR %02X %02X %02X %02X", frame[0], frame[1], frame[2], frame[3]);
   xSemaphoreGive(_serialMutex);
 }
 
