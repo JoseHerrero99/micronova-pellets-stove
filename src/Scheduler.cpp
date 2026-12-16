@@ -1,4 +1,7 @@
 #include "Scheduler.h"
+#include <Preferences.h>
+
+static const char* SCHED_NS = "sched";
 
 void Scheduler::begin(){
   _globalEnabled=true;
@@ -10,6 +13,37 @@ void Scheduler::begin(){
     _entries[i].minute=0;
     _entries[i].targetPower=1;
   }
+  load();
+}
+
+void Scheduler::load(){
+  Preferences p;
+  if (!p.begin(SCHED_NS, true)) return;
+  _globalEnabled = p.getBool("en", true);
+  ScheduleEntry tmp[MAX_SCHEDULE_ENTRIES];
+  if (p.getBytes("entries", tmp, sizeof(tmp)) == sizeof(tmp)){
+    for(size_t i=0;i<MAX_SCHEDULE_ENTRIES;i++){
+      bool valid = tmp[i].day>=WD_MON && tmp[i].day<=WD_SUN && tmp[i].hour<24 &&
+                   tmp[i].minute<60 && tmp[i].targetPower>=1 && tmp[i].targetPower<=5;
+      if (valid) _entries[i]=tmp[i];
+    }
+  }
+  p.end();
+}
+
+void Scheduler::save(){
+  ScheduleEntry tmp[MAX_SCHEDULE_ENTRIES];
+  bool en;
+  if (!_mutex || xSemaphoreTake(_mutex, pdMS_TO_TICKS(200))!=pdTRUE) return;
+  memcpy(tmp, _entries, sizeof(tmp));
+  en=_globalEnabled;
+  xSemaphoreGive(_mutex);
+
+  Preferences p;
+  if (!p.begin(SCHED_NS, false)) return;
+  p.putBool("en", en);
+  p.putBytes("entries", tmp, sizeof(tmp));
+  p.end();
 }
 
 bool Scheduler::updateEntry(int idx,bool active,uint8_t day,uint8_t hour,uint8_t minute,uint8_t power){
@@ -26,6 +60,7 @@ bool Scheduler::updateEntry(int idx,bool active,uint8_t day,uint8_t hour,uint8_t
   _entries[idx].minute=minute;
   _entries[idx].targetPower=power;
   xSemaphoreGive(_mutex);
+  save();
   return true;
 }
 
@@ -39,7 +74,7 @@ ScheduleEntry Scheduler::getEntry(size_t idx){
   return e;
 }
 
-void Scheduler::setGlobalEnabled(bool en){ _globalEnabled=en; }
+void Scheduler::setGlobalEnabled(bool en){ _globalEnabled=en; save(); }
 bool Scheduler::isGlobalEnabled() const{ return _globalEnabled; }
 
 void Scheduler::evaluate(uint8_t day,uint8_t hour,uint8_t minute,bool stoveOn,void(*startAndPower)(uint8_t)){

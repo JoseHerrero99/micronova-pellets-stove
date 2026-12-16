@@ -3,71 +3,51 @@
  * @brief Global configuration parameters for Micronova pellet stove control system
  * 
  * This file contains all configuration constants including:
- * - WiFi and Blynk credentials
- * - Virtual pin assignments
+ * - Firmware identity and network defaults
  * - Hardware UART configuration
  * - Protocol addresses and commands
  * - Timing parameters
  * - Safety thresholds
  * - FreeRTOS task configuration
+ *
+ * WiFi, MQTT and web credentials are NOT stored here: they are configured at
+ * runtime (setup portal / web UI / serial terminal) and kept in NVS.
  */
 
 #pragma once
 
 #include <Arduino.h>
-#include <Blynk/BlynkHandlers.h>
 
 // ============================================================================
-// BLYNK CONFIGURATION
-// ============================================================================
-/** @brief Blynk template ID for this device */
-#define BLYNK_TEMPLATE_ID   "Template ID here"
-
-/** @brief Blynk template name */
-#define BLYNK_TEMPLATE_NAME "Template Name here"
-
-/** @brief Blynk authentication token */
-#define BLYNK_AUTH_TOKEN    "Auth Token here"
-
-// ============================================================================
-// WIFI CREDENTIALS
+// FIRMWARE / NETWORK DEFAULTS
 // ============================================================================
 
-/** @brief WiFi network SSID */
-static const char* WIFI_SSID = "YourNetworkSSID";
+/** @brief Firmware version shown in the UI and MQTT state */
+#define FW_VERSION "2.0.0"
 
-/** @brief WiFi network password */
-static const char* WIFI_PASS = "YourNetworkPassword";
+/** @brief Default POSIX timezone string (Europe/Madrid) used by the scheduler */
+#define DEFAULT_TIMEZONE "CET-1CEST,M3.5.0,M10.5.0/3"
 
-// ============================================================================
-// BLYNK VIRTUAL PIN ASSIGNMENTS
-// ============================================================================
+/** @brief Default mDNS host name (reachable as http://estufa.local) */
+#define DEFAULT_HOSTNAME "estufa"
 
-// Control Pins
-#define VPIN_STOVE_POWER_SWITCH    V4   ///< Main on/off switch
-#define VPIN_POWER_LEVEL_WRITE     V3   ///< Power level write control
-#define VPIN_POWER_LEVEL_READ      V2   ///< Power level read feedback
-#define VPIN_SET_TIMER_MIN         V6   ///< Timer input (minutes)
-#define VPIN_AUTO_SHUTDOWN_REMAIN  V20  ///< Auto-shutdown remaining time display
+/** @brief SSID of the setup access point opened when no WiFi is available */
+#define SETUP_AP_SSID_PREFIX "Estufa-Setup-"
 
-// Status Display Pins
-#define VPIN_STOVE_STATE_NUM       V0   ///< Stove state numeric value
-#define VPIN_STOVE_STATE_STRING    V7   ///< Stove state text description
-#define VPIN_AMBIENT_TEMP          V1   ///< Ambient temperature reading
-#define VPIN_TIME_TO_SAFE_OFF      V8   ///< Time remaining until safe shutdown allowed
-#define VPIN_SAFETY_MIN_TIME       V9   ///< Minimum safe on-time display
+/** @brief WPA2 password of the setup access point */
+#define SETUP_AP_PASSWORD "pellets1234"
 
-// Scheduler Pins
-#define VPIN_SCHED_GLOBAL_ENABLE   V10  ///< Global scheduler enable/disable switch
-#define VPIN_SCHED_INDEX           V11  ///< Scheduler entry index selector
-#define VPIN_SCHED_ACTIVE          V12  ///< Current entry active checkbox
-#define VPIN_SCHED_DAY             V13  ///< Day of week selector (1-7)
-#define VPIN_SCHED_HOUR            V14  ///< Hour selector (0-23)
-#define VPIN_SCHED_MINUTE          V15  ///< Minute selector (0-59)
-#define VPIN_SCHED_POWER           V16  ///< Target power level (1-5)
-#define VPIN_SCHED_APPLY           V17  ///< Apply button for scheduler changes
-#define VPIN_SCHED_REFRESH         V19  ///< Refresh scheduler display
-#define VPIN_SCHED_SUMMARY         V18  ///< Scheduler summary text display
+/** @brief Default MQTT port (TLS) */
+#define MQTT_DEFAULT_PORT 8883
+
+/** @brief Default MQTT base topic prefix */
+#define MQTT_DEFAULT_BASE "micronova"
+
+/** @brief Minimum interval between state publishes when something changed (ms) */
+#define STATE_PUBLISH_MIN_INTERVAL_MS 1000
+
+/** @brief Heartbeat: state is republished at least this often (ms) */
+#define STATE_HEARTBEAT_MS 60000
 
 // ============================================================================
 // HARDWARE UART CONFIGURATION

@@ -5,7 +5,7 @@
 
 #include "TaskManager.h"
 #include "AppGlobals.h"
-#include "UIGating.h"
+#include "Telemetry.h"
 #include "Config.h"
 #include <freertos/FreeRTOS.h>
 #include <freertos/task.h>
@@ -26,12 +26,22 @@ void taskComm(void* param) {
             switch (cmd.type) {
                 case Command::START:
                     gController.startStove();
+                    Telemetry::pushEvent("info", "Encendido solicitado");
                     break;
                     
                 case Command::SHUTDOWN: {
+                    StoveStatus before = gController.getStatusSnapshot();
                     bool ok = gController.requestShutdown();
-                    if (!ok) {
-                        uiForceSwitchOn = true;
+                    if (ok) {
+                        Telemetry::pushEvent("info", "Apagado en curso");
+                    } else if (gController.isAutoShutdownEnabled()) {
+                        char msg[96];
+                        snprintf(msg, sizeof(msg),
+                                 "Apagado denegado por seguridad: se apagara solo en %u min",
+                                 (unsigned)((before.msRemainingToAllowShutdown + 59999UL) / 60000UL));
+                        Telemetry::pushEvent("warn", msg);
+                    } else {
+                        Telemetry::pushEvent("warn", "Apagado denegado por seguridad");
                     }
                     break;
                 }
@@ -46,6 +56,8 @@ void taskComm(void* param) {
                     } else {
                         if (gController.isOn()) {
                             gController.setAutoShutdown(cmd.minutes);
+                        } else {
+                            Telemetry::pushEvent("warn", "Temporizador ignorado: la estufa esta apagada");
                         }
                     }
                     break;
@@ -53,6 +65,10 @@ void taskComm(void* param) {
                 case Command::SCHED_APPLY:
                     gScheduler.updateEntry(cmd.schedIndex, cmd.schedActive, cmd.schedDay,
                                           cmd.schedHour, cmd.schedMinute, cmd.schedPower);
+                    break;
+
+                case Command::SCHED_ENABLE:
+                    gScheduler.setGlobalEnabled(cmd.schedActive);
                     break;
             }
         }
@@ -73,22 +89,21 @@ void taskScheduler(void* param) {
     uint32_t lastMinute = 0;
     while (true) {
         uint32_t cur = millis() / 60000UL;
-        if (cur != lastMinute) {
+        time_t now = time(nullptr);
+        // Wait for NTP: before that the clock is 1970 and entries would fire at wrong times
+        if (cur != lastMinute && now > 1700000000) {
             lastMinute = cur;
-            time_t now = time(nullptr);
-            struct tm* info = localtime(&now);
-            uint8_t day = (info->tm_wday == 0) ? 7 : (uint8_t)info->tm_wday;
-            uint8_t hour = info->tm_hour;
-            uint8_t minute = info->tm_min;
+            struct tm info;
+            localtime_r(&now, &info);
+            uint8_t day = (info.tm_wday == 0) ? 7 : (uint8_t)info.tm_wday;
+            uint8_t hour = info.tm_hour;
+            uint8_t minute = info.tm_min;
             
             gScheduler.evaluate(day, hour, minute, gController.isOn(),
                 [](uint8_t targetPower) {
-                    if (gCommandQueue) {
-                        Command st{Command::START, 0, 0, 0, false, 0, 0, 0, 0};
-                        xQueueSend(gCommandQueue, &st, portMAX_DELAY);
-                        Command pw{Command::SET_POWER, targetPower, 0, 0, false, 0, 0, 0, 0};
-                        xQueueSend(gCommandQueue, &pw, portMAX_DELAY);
-                    }
+                    cmdStart();
+                    cmdSetPower(targetPower);
+                    Telemetry::pushEvent("info", "Programacion semanal: encendiendo");
                 }
             );
         }

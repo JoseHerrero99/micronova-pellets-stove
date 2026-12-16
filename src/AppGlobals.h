@@ -3,9 +3,10 @@
  * @brief Global application instances and command queue
  * 
  * This module provides centralized access to all major application components
- * including stove communication, controller, scheduler, Blynk interface, and
- * terminal. It also defines the command structure used for inter-task communication
- * via FreeRTOS queues.
+ * including stove communication, controller, scheduler and terminal. It also
+ * defines the command structure used for inter-task communication via FreeRTOS
+ * queues. Every stove mutation coming from MQTT, the web UI or the scheduler
+ * goes through this queue so they are serialized in a single task.
  */
 
 #pragma once
@@ -24,7 +25,6 @@
 
 #include "StoveController.h"
 #include "Scheduler.h"
-#include "BlynkInterface.h"
 #include "Terminal.h"
 
 /**
@@ -36,16 +36,16 @@
  */
 struct Command {
   /** @brief Command type enumeration */
-  enum Type { START, SHUTDOWN, SET_POWER, SET_TIMER, SCHED_APPLY } type;
+  enum Type { START, SHUTDOWN, SET_POWER, SET_TIMER, SCHED_APPLY, SCHED_ENABLE } type = START;
   
-  uint8_t power;        ///< Power level (1-5) for SET_POWER command
-  uint32_t minutes;     ///< Timer duration in minutes for SET_TIMER command
-  size_t schedIndex;    ///< Schedule entry index for SCHED_APPLY command
-  bool schedActive;     ///< Schedule active flag for SCHED_APPLY command
-  uint8_t schedDay;     ///< Day of week (1-7) for SCHED_APPLY command
-  uint8_t schedHour;    ///< Hour (0-23) for SCHED_APPLY command
-  uint8_t schedMinute;  ///< Minute (0-59) for SCHED_APPLY command
-  uint8_t schedPower;   ///< Target power level for SCHED_APPLY command
+  uint8_t power = 0;        ///< Power level (1-5) for SET_POWER command
+  uint32_t minutes = 0;     ///< Timer duration in minutes for SET_TIMER command
+  size_t schedIndex = 0;    ///< Schedule entry index for SCHED_APPLY command
+  bool schedActive = false; ///< Entry active flag (SCHED_APPLY) / enable flag (SCHED_ENABLE)
+  uint8_t schedDay = 1;     ///< Day of week (1-7) for SCHED_APPLY command
+  uint8_t schedHour = 0;    ///< Hour (0-23) for SCHED_APPLY command
+  uint8_t schedMinute = 0;  ///< Minute (0-59) for SCHED_APPLY command
+  uint8_t schedPower = 1;   ///< Target power level for SCHED_APPLY command
 };
 
 // ============================================================================
@@ -66,16 +66,8 @@ extern StoveController gController;
 /** @brief Schedule manager for automated stove operations */
 extern Scheduler gScheduler;
 
-/** @brief Blynk IoT interface for remote control */
-extern BlynkInterface gBlynk;
-
-#include <Blynk.h>
-
 /** @brief Serial terminal interface for debugging and configuration */
 extern Terminal gTerminal;
-
-/** @brief Blynk timer for periodic status updates */
-extern BlynkTimer gTimer;
 
 /** @brief FreeRTOS queue handle for inter-task command passing */
 extern QueueHandle_t gCommandQueue;
@@ -87,3 +79,17 @@ extern QueueHandle_t gCommandQueue;
  * Must be called during application setup before using global instances.
  */
 void initGlobals();
+
+/**
+ * @brief Enqueue a command for the communication task
+ * @return true if queued, false if the queue is full or not initialized
+ */
+bool sendCommand(const Command& c);
+
+// Convenience wrappers used by MQTT / web / scheduler
+bool cmdStart();
+bool cmdShutdown();
+bool cmdSetPower(uint8_t level);
+bool cmdSetTimer(uint32_t minutes);
+bool cmdSchedEnable(bool enabled);
+bool cmdSchedApply(size_t idx, bool active, uint8_t day, uint8_t hour, uint8_t minute, uint8_t power);

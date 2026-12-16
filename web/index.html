@@ -1,0 +1,593 @@
+<!doctype html>
+<html lang="es">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<meta name="theme-color" content="#0f0d0b">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<title>Estufa de pellets</title>
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'%3E%3Ctext y='.9em' font-size='90'%3E%F0%9F%94%A5%3C/text%3E%3C/svg%3E">
+<style>
+:root{
+  --bg:#0f0d0b;--card:#1a1613;--card2:#221c17;--line:#2f2720;--txt:#f3ebe4;--mut:#9a8c80;
+  --acc:#ff7a1a;--acc2:#ffb347;--ok:#4cd07d;--warn:#ffcc4d;--bad:#ff5d5d;--r:20px;
+  color-scheme:dark;
+}
+*{box-sizing:border-box;-webkit-tap-highlight-color:transparent}
+html,body{margin:0}
+body{
+  font:16px/1.4 system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;background:var(--bg);color:var(--txt);
+  min-height:100vh;padding:max(14px,env(safe-area-inset-top)) 14px max(24px,env(safe-area-inset-bottom));
+  background-image:radial-gradient(900px 500px at 50% -10%,var(--glow,#2a160a),transparent 70%);
+}
+body.st-work{--glow:#4a230a}
+body.st-warm{--glow:#3a1c0a}
+body.st-clean{--glow:#2c2418}
+main{max-width:560px;margin:0 auto;display:grid;gap:14px}
+header{display:flex;align-items:center;justify-content:space-between;gap:10px}
+header h1{font-size:1.05rem;font-weight:650;margin:0;letter-spacing:.2px}
+.pill{display:inline-flex;align-items:center;gap:7px;padding:6px 12px;border-radius:99px;background:var(--card);border:1px solid var(--line);font-size:.78rem;color:var(--mut)}
+.dot{width:8px;height:8px;border-radius:50%;background:var(--mut)}
+.pill.ok .dot{background:var(--ok);box-shadow:0 0 8px var(--ok)}
+.pill.bad .dot{background:var(--bad)}
+.pill.wait .dot{background:var(--warn);animation:blink 1s infinite}
+@keyframes blink{50%{opacity:.25}}
+.iconbtn{background:var(--card);border:1px solid var(--line);color:var(--txt);width:38px;height:38px;border-radius:12px;font-size:1.1rem;cursor:pointer}
+.card{background:var(--card);border:1px solid var(--line);border-radius:var(--r);padding:18px}
+.card h2{margin:0 0 12px;font-size:.78rem;font-weight:600;color:var(--mut);text-transform:uppercase;letter-spacing:1.2px;display:flex;justify-content:space-between;align-items:center}
+
+/* hero */
+.hero{text-align:center;padding:22px 18px 20px;position:relative;overflow:hidden}
+.flame{width:112px;height:140px;margin:0 auto 4px;filter:drop-shadow(0 0 22px rgba(255,122,26,0));transition:filter .6s}
+.flame svg{width:100%;height:100%;overflow:visible;transition:transform .6s;transform-origin:50% 100%}
+.flame .f1,.flame .f2{transform-origin:50% 100%;transform-box:fill-box}
+.flame .f1{fill:url(#g1);animation:flick 1.6s ease-in-out infinite}
+.flame .f2{fill:url(#g2);animation:flick 1.1s ease-in-out infinite reverse}
+@keyframes flick{0%,100%{transform:scale(1,1) skewX(0)}30%{transform:scale(.96,1.07) skewX(2deg)}60%{transform:scale(1.03,.95) skewX(-2deg)}}
+body.st-off .flame .f1{fill:#3b332d;animation:none}
+body.st-off .flame .f2{fill:#2a231f;animation:none}
+body.st-warm .flame{filter:drop-shadow(0 0 14px rgba(255,122,26,.35))}
+body.st-warm .flame svg{transform:scale(.8)}
+body.st-work .flame{filter:drop-shadow(0 0 28px rgba(255,122,26,.55))}
+body.st-clean .flame{filter:drop-shadow(0 0 10px rgba(255,179,71,.25))}
+body.st-clean .flame svg{transform:scale(.65)}
+.state{font-size:1.5rem;font-weight:700;margin:4px 0 0}
+.sub{color:var(--mut);font-size:.88rem;min-height:1.3em;margin-top:2px}
+.temp{display:flex;justify-content:center;align-items:baseline;gap:4px;margin:14px 0 2px}
+.temp b{font-size:3.4rem;font-weight:300;letter-spacing:-2px;line-height:1}
+.temp span{font-size:1.3rem;color:var(--mut)}
+.tlabel{color:var(--mut);font-size:.75rem;text-transform:uppercase;letter-spacing:1.2px}
+
+/* power button */
+.bigbtn{margin-top:18px;width:100%;padding:16px;border-radius:16px;border:0;font:inherit;font-size:1.05rem;font-weight:700;cursor:pointer;
+  background:linear-gradient(135deg,var(--acc),var(--acc2));color:#1d0e03;display:flex;gap:10px;align-items:center;justify-content:center;transition:transform .1s,opacity .2s}
+.bigbtn:active{transform:scale(.98)}
+.bigbtn.stop{background:var(--card2);color:var(--txt);border:1px solid var(--line)}
+.bigbtn:disabled{opacity:.5;cursor:default}
+.spin{width:18px;height:18px;border-radius:50%;border:3px solid currentColor;border-right-color:transparent;animation:rot .8s linear infinite}
+@keyframes rot{to{transform:rotate(360deg)}}
+
+/* segmented power */
+.seg{display:grid;grid-template-columns:repeat(5,1fr);gap:8px}
+.seg button{padding:14px 0;border-radius:14px;border:1px solid var(--line);background:var(--card2);color:var(--txt);font:inherit;font-weight:650;font-size:1.1rem;cursor:pointer;position:relative;transition:all .15s}
+.seg button.on{background:linear-gradient(135deg,var(--acc),var(--acc2));color:#1d0e03;border-color:transparent}
+.seg button:disabled{opacity:.45;cursor:default}
+.seg button.wait::after{content:"";position:absolute;inset:0;border-radius:14px;border:2px solid var(--acc2);animation:blink 1s infinite}
+.hint{margin:10px 0 0;color:var(--mut);font-size:.82rem;min-height:1.2em}
+
+/* chips */
+.chips{display:flex;flex-wrap:wrap;gap:8px}
+.chip{padding:9px 14px;border-radius:99px;border:1px solid var(--line);background:var(--card2);color:var(--txt);font:inherit;font-size:.9rem;cursor:pointer}
+.chip:disabled{opacity:.45;cursor:default}
+.chip.danger{color:var(--bad)}
+.timerline{display:flex;align-items:baseline;gap:8px;margin-bottom:12px}
+.timerline b{font-size:1.7rem;font-weight:600}
+.timerline span{color:var(--mut);font-size:.9rem}
+
+/* switch */
+.sw{position:relative;width:50px;height:30px;flex:none;display:inline-block}
+.sw input{opacity:0;position:absolute;inset:0;width:100%;height:100%;margin:0;cursor:pointer;z-index:1}
+.sw i{position:absolute;inset:0;background:var(--card2);border:1px solid var(--line);border-radius:99px;transition:.2s}
+.sw i::after{content:"";position:absolute;left:3px;top:3px;width:22px;height:22px;background:var(--mut);border-radius:50%;transition:.2s}
+.sw input:checked+i{background:var(--acc);border-color:var(--acc)}
+.sw input:checked+i::after{transform:translateX(20px);background:#1d0e03}
+
+/* schedule */
+.srow{display:flex;align-items:center;gap:12px;padding:11px 0;border-top:1px solid var(--line)}
+.srow:first-child{border-top:0}
+.srow .when{flex:1;min-width:0}
+.srow .when b{display:block;font-weight:600}
+.srow .when span{color:var(--mut);font-size:.85rem}
+.srow.off .when{opacity:.45}
+.srow .edit{background:none;border:1px solid var(--line);color:var(--txt);border-radius:10px;padding:7px 12px;cursor:pointer;font:inherit;font-size:.85rem}
+.empty{color:var(--mut);font-size:.9rem;padding:6px 0}
+
+/* dialogs */
+dialog{border:1px solid var(--line);background:var(--card);color:var(--txt);border-radius:22px;padding:22px;width:min(92vw,420px)}
+dialog::backdrop{background:rgba(0,0,0,.65);backdrop-filter:blur(3px)}
+dialog h3{margin:0 0 14px}
+label.f{display:block;margin:12px 0 5px;color:var(--mut);font-size:.82rem}
+input[type=text],input[type=password],input[type=time],input[type=number]{width:100%;padding:12px;border-radius:12px;border:1px solid var(--line);background:var(--bg);color:var(--txt);font:inherit}
+.days{display:grid;grid-template-columns:repeat(7,1fr);gap:6px}
+.days button{padding:10px 0;border-radius:10px;border:1px solid var(--line);background:var(--card2);color:var(--txt);font:inherit;font-size:.82rem;cursor:pointer}
+.days button.sel{background:var(--acc);color:#1d0e03;border-color:var(--acc);font-weight:700}
+.actions{display:flex;gap:10px;margin-top:18px}
+.actions button{flex:1;padding:13px;border-radius:13px;border:1px solid var(--line);background:var(--card2);color:var(--txt);font:inherit;font-weight:650;cursor:pointer}
+.actions .pri{background:linear-gradient(135deg,var(--acc),var(--acc2));color:#1d0e03;border:0}
+.actions .del{color:var(--bad)}
+.err{color:var(--bad);font-size:.85rem;min-height:1.2em;margin-top:8px}
+.kv{display:grid;grid-template-columns:auto 1fr;gap:6px 14px;font-size:.88rem;margin:0}
+.kv dt{color:var(--mut)}.kv dd{margin:0;word-break:break-all}
+
+/* toast & offline */
+#toast{position:fixed;left:50%;bottom:max(20px,env(safe-area-inset-bottom));transform:translate(-50%,160%);background:#2b2119;border:1px solid var(--acc);color:var(--txt);padding:12px 18px;border-radius:14px;max-width:min(92vw,460px);box-shadow:0 10px 40px #000a;transition:transform .35s;z-index:20;font-size:.92rem}
+#toast.show{transform:translate(-50%,0)}
+#toast.warn{border-color:var(--warn)}
+.offline #ctl{opacity:.35;pointer-events:none;filter:grayscale(.6)}
+.banner{display:none;background:#33150f;border:1px solid #6b2a1d;color:#ffb4a4;padding:12px 14px;border-radius:14px;font-size:.9rem}
+.offline .banner.off,.nolink .banner.nl{display:block}
+footer{text-align:center;color:var(--mut);font-size:.75rem;padding:6px}
+</style>
+</head>
+<body class="st-off">
+<main>
+  <header>
+    <h1>🔥 Estufa de pellets</h1>
+    <div style="display:flex;gap:8px;align-items:center">
+      <span class="pill wait" id="link"><i class="dot"></i><span id="linkTxt">conectando…</span></span>
+      <button class="iconbtn" id="btnSettings" title="Ajustes">⚙</button>
+    </div>
+  </header>
+
+  <div class="banner off">La estufa (ESP32) no está conectada al broker. Los controles se reactivarán cuando vuelva.</div>
+  <div class="banner nl">Sin enlace con el servidor. Reintentando…</div>
+
+  <div id="ctl" style="display:grid;gap:14px">
+    <section class="card hero">
+      <div class="flame">
+        <svg viewBox="0 0 100 130" aria-hidden="true">
+          <defs>
+            <linearGradient id="g1" x1="0" y1="1" x2="0" y2="0"><stop offset="0" stop-color="#ff5a00"/><stop offset=".6" stop-color="#ff9a2e"/><stop offset="1" stop-color="#ffd36b"/></linearGradient>
+            <linearGradient id="g2" x1="0" y1="1" x2="0" y2="0"><stop offset="0" stop-color="#ffb000"/><stop offset="1" stop-color="#fff2b0"/></linearGradient>
+          </defs>
+          <path class="f1" d="M50 4C58 30 86 46 86 82c0 27-17 44-36 44S14 109 14 82c0-21 13-29 19-46 5 10 9 13 14 15-2-16 0-31 3-47z"/>
+          <path class="f2" d="M50 62c6 15 20 23 20 38 0 13-9 21-20 21s-20-8-20-21c0-10 8-18 20-38z"/>
+        </svg>
+      </div>
+      <div class="state" id="stateName">—</div>
+      <div class="sub" id="stateSub">&nbsp;</div>
+      <div class="temp"><b id="temp">--.-</b><span>°C</span></div>
+      <div class="tlabel">Temperatura ambiente</div>
+      <button class="bigbtn" id="btnPower" disabled>Encender</button>
+    </section>
+
+    <section class="card">
+      <h2>Potencia <span id="powerVal"></span></h2>
+      <div class="seg" id="seg"></div>
+      <p class="hint" id="powerHint"></p>
+    </section>
+
+    <section class="card">
+      <h2>Apagado automático</h2>
+      <div class="timerline"><b id="timerVal">—</b><span id="timerSub"></span></div>
+      <div class="chips" id="timerChips">
+        <button class="chip" data-min="30">30 min</button>
+        <button class="chip" data-min="60">1 h</button>
+        <button class="chip" data-min="120">2 h</button>
+        <button class="chip" data-min="240">4 h</button>
+        <button class="chip" data-min="480">8 h</button>
+        <button class="chip" id="timerCustom">Otro…</button>
+        <button class="chip danger" data-min="0" id="timerCancel">Cancelar</button>
+      </div>
+    </section>
+
+    <section class="card">
+      <h2>Programación semanal
+        <label class="sw"><input type="checkbox" id="schedEnable"><i></i></label>
+      </h2>
+      <div id="schedList"><div class="empty">Cargando…</div></div>
+    </section>
+  </div>
+
+  <footer id="foot">&nbsp;</footer>
+</main>
+
+<div id="toast"></div>
+
+<dialog id="dlgSched">
+  <h3>Programación <span id="schedTitle"></span></h3>
+  <label class="f" style="display:flex;justify-content:space-between;align-items:center;margin:0 0 4px">Activa
+    <span class="sw"><input type="checkbox" id="eActive"><i></i></span></label>
+  <label class="f">Día</label>
+  <div class="days" id="eDays"></div>
+  <label class="f">Hora</label>
+  <input type="time" id="eTime" required>
+  <label class="f">Potencia al encender</label>
+  <div class="seg" id="ePower"></div>
+  <div class="err" id="eErr"></div>
+  <div class="actions"><button id="eCancel">Cancelar</button><button class="pri" id="eSave">Guardar</button></div>
+</dialog>
+
+<dialog id="dlgConfirm">
+  <h3 id="cTitle">¿Seguro?</h3>
+  <p id="cText" style="color:var(--mut);margin:0"></p>
+  <div class="actions"><button id="cNo">Cancelar</button><button class="pri" id="cYes">Confirmar</button></div>
+</dialog>
+
+<dialog id="dlgTimer">
+  <h3>Apagar en…</h3>
+  <label class="f">Minutos (máx. 480)</label>
+  <input type="number" id="tMin" min="1" max="480" inputmode="numeric" value="90">
+  <div class="actions"><button id="tNo">Cancelar</button><button class="pri" id="tYes">Programar</button></div>
+</dialog>
+
+<dialog id="dlgMqtt">
+  <h3>Conexión remota</h3>
+  <p style="color:var(--mut);margin:0 0 6px;font-size:.88rem">Datos del broker MQTT (WebSocket seguro). Se guardan solo en este navegador.</p>
+  <label class="f">Servidor</label>
+  <input type="text" id="mHost" placeholder="xxxx.s1.eu.hivemq.cloud" autocapitalize="off" autocorrect="off" spellcheck="false">
+  <label class="f">Puerto WebSocket</label>
+  <input type="number" id="mPort" value="8884">
+  <label class="f">Usuario</label>
+  <input type="text" id="mUser" autocapitalize="off" autocorrect="off" spellcheck="false">
+  <label class="f">Contraseña</label>
+  <input type="password" id="mPass" autocomplete="current-password">
+  <label class="f">Topic base de la estufa</label>
+  <input type="text" id="mBase" placeholder="micronova/a1b2c3" autocapitalize="off" autocorrect="off" spellcheck="false">
+  <div class="err" id="mErr"></div>
+  <div class="actions"><button id="mForget" class="del">Olvidar</button><button class="pri" id="mSave">Conectar</button></div>
+</dialog>
+
+<dialog id="dlgInfo">
+  <h3>Ajustes</h3>
+  <dl class="kv" id="infoKv"></dl>
+  <div class="actions" id="infoActions"></div>
+</dialog>
+
+<script>
+'use strict';
+const $ = s => document.querySelector(s);
+const DAYS = ['Lun','Mar','Mié','Jue','Vie','Sáb','Dom'];
+const DAYS_LONG = ['lunes','martes','miércoles','jueves','viernes','sábado','domingo'];
+const PENDING_MS = 45000;
+
+let S = null, SCH = null, devOnline = true, linkState = 'wait', lastMsg = 0, lastEvent = null;
+let mode = null, transport = null;
+const pending = {};
+
+/* ---------- helpers ---------- */
+const pad = n => String(n).padStart(2, '0');
+function toast(msg, level) {
+  const t = $('#toast');
+  t.textContent = msg; t.className = 'show ' + (level || '');
+  clearTimeout(toast.t); toast.t = setTimeout(() => t.className = '', 6000);
+}
+function setLink(state, txt) {
+  linkState = state;
+  $('#link').className = 'pill ' + state;
+  $('#linkTxt').textContent = txt;
+  document.body.classList.toggle('nolink', state === 'bad');
+  render();
+}
+function confirmDlg(title, text, yes) {
+  return new Promise(res => {
+    $('#cTitle').textContent = title; $('#cText').textContent = text; $('#cYes').textContent = yes || 'Confirmar';
+    const d = $('#dlgConfirm');
+    const done = v => { d.close(); res(v); };
+    $('#cYes').onclick = () => done(true);
+    $('#cNo').onclick = () => done(false);
+    d.onclose = () => res(false);
+    d.showModal();
+  });
+}
+function setPending(k, want) { pending[k] = { want, until: Date.now() + PENDING_MS }; }
+function isPending(k) {
+  const p = pending[k];
+  if (!p) return false;
+  if (Date.now() > p.until) { delete pending[k]; return false; }
+  return true;
+}
+
+/* ---------- commands ---------- */
+async function send(cmd, payload) {
+  try {
+    await transport.send(cmd, String(payload));
+  } catch (e) {
+    toast('No se pudo enviar el comando: ' + (e.message || e), 'warn');
+    return false;
+  }
+  return true;
+}
+async function togglePower() {
+  if (!S) return;
+  if (S.on) {
+    const extra = !S.canShutdown && S.safeOffInMin > 0
+      ? ` Por seguridad la estufa debe llevar 10 min encendida: se programará el apagado automático en ${S.safeOffInMin} min.` : '';
+    if (!await confirmDlg('¿Apagar la estufa?', 'Se iniciará la secuencia de apagado.' + extra, 'Apagar')) return;
+    if (await send('power', 'OFF')) setPending('power', false);
+  } else {
+    if (!await confirmDlg('¿Encender la estufa?', 'Se iniciará la secuencia de encendido.', 'Encender')) return;
+    if (await send('power', 'ON')) setPending('power', true);
+  }
+  render();
+}
+async function setLevel(n) {
+  if (!S || !S.on || n === S.power) return;
+  if (await send('level', n)) setPending('level', n);
+  render();
+}
+async function setTimer(min) {
+  if (!S || !S.on) return;
+  if (await send('timer', min)) setPending('timer', min);
+  render();
+}
+async function setSchedEnable(on) {
+  await send('sched/enable', on ? 'ON' : 'OFF');
+}
+
+/* ---------- render ---------- */
+function stateClass(st) {
+  if (st === 4) return 'st-work';
+  if (st >= 1 && st <= 3) return 'st-warm';
+  if (st === 6) return 'st-clean';
+  return 'st-off';
+}
+function render() {
+  document.body.classList.toggle('offline', !devOnline && linkState === 'ok');
+  if (!S) return;
+
+  if (pending.power && S.on === pending.power.want) delete pending.power;
+  if (pending.level && S.power === pending.level.want && !S.adjusting) delete pending.level;
+  if (pending.timer && ((pending.timer.want === 0) === (S.timerMin === 0))) delete pending.timer;
+
+  document.body.className = document.body.className.replace(/st-\w+/g, '').trim() + ' ' + stateClass(S.state);
+  $('#stateName').textContent = S.stateName;
+  $('#temp').textContent = Number(S.temp).toFixed(1);
+
+  let sub = '';
+  if (S.on && !S.canShutdown && S.safeOffInMin > 0) sub = `Apagado seguro disponible en ${S.safeOffInMin} min`;
+  else if (S.on && S.timerMin > 0) sub = `Se apagará en ${fmtMin(S.timerMin)}`;
+  else if (S.state === 6) sub = 'Limpieza final del brasero';
+  $('#stateSub').textContent = sub || '\u00a0';
+
+  const bp = $('#btnPower');
+  const pp = isPending('power');
+  bp.disabled = pp || !devOnline || linkState !== 'ok';
+  bp.className = 'bigbtn' + (S.on ? ' stop' : '');
+  bp.innerHTML = pp ? '<i class="spin"></i>' + (pending.power.want ? 'Encendiendo…' : 'Apagando…')
+                    : (S.on ? '⏻ Apagar' : '🔥 Encender');
+
+  const seg = $('#seg');
+  if (!seg.children.length) for (let i = 1; i <= 5; i++) { const b = document.createElement('button'); b.dataset.p = i; b.textContent = i; seg.appendChild(b); }
+  const lp = isPending('level');
+  [...seg.children].forEach(b => {
+    const p = +b.dataset.p;
+    b.className = (p === S.power && S.on ? 'on' : '') + (lp && pending.level.want === p ? ' wait' : '');
+    b.disabled = !S.on || S.adjusting || lp;
+  });
+  $('#powerVal').textContent = S.on ? 'Nivel ' + S.power : '';
+  $('#powerHint').textContent = !S.on ? 'Enciende la estufa para cambiar la potencia.'
+    : (S.adjusting || lp) ? 'Ajustando potencia… tarda unos segundos.' : '';
+
+  $('#timerVal').textContent = S.timerMin > 0 ? fmtMin(S.timerMin) : 'Sin programar';
+  $('#timerSub').textContent = S.timerMin > 0 ? 'restantes' : (S.on ? 'elige cuándo apagar' : 'solo con la estufa encendida');
+  document.querySelectorAll('#timerChips .chip').forEach(c => {
+    c.disabled = !S.on || (c.id === 'timerCancel' && S.timerMin === 0);
+  });
+
+  $('#schedEnable').checked = !!S.schedEnabled;
+
+  const age = lastMsg ? Math.round((Date.now() - lastMsg) / 1000) : null;
+  const up = S.uptime != null ? fmtUp(S.uptime) : '';
+  $('#foot').textContent = `v${S.fw}${S.rssi != null ? ' · WiFi ' + S.rssi + ' dBm' : ''}${up ? ' · activa ' + up : ''}${age != null ? ' · dato de hace ' + (age < 90 ? age + ' s' : Math.round(age / 60) + ' min') : ''}`;
+}
+function fmtMin(m) { return m >= 60 ? `${Math.floor(m / 60)} h ${pad(m % 60)} min` : `${m} min`; }
+function fmtUp(s) { const d = Math.floor(s / 86400), h = Math.floor(s % 86400 / 3600), m = Math.floor(s % 3600 / 60); return d ? `${d} d ${h} h` : h ? `${h} h ${m} min` : `${m} min`; }
+
+function renderSchedule() {
+  if (!SCH) return;
+  $('#schedEnable').checked = !!SCH.enabled;
+  const rows = SCH.entries.map(e => {
+    const empty = !e.active && e.hour === 0 && e.minute === 0 && e.day === 1 && e.power === 1;
+    const when = empty ? 'Sin configurar' : `${DAYS_LONG[e.day - 1]} · ${pad(e.hour)}:${pad(e.minute)}`;
+    const det = empty ? `Entrada ${e.i + 1}` : `Enciende con potencia ${e.power}`;
+    return `<div class="srow ${e.active ? '' : 'off'}">
+      <label class="sw"><input type="checkbox" data-toggle="${e.i}" ${e.active ? 'checked' : ''}><i></i></label>
+      <div class="when"><b>${when}</b><span>${det}</span></div>
+      <button class="edit" data-edit="${e.i}">Editar</button></div>`;
+  }).join('');
+  $('#schedList').innerHTML = rows || '<div class="empty">Sin entradas</div>';
+}
+
+/* ---------- schedule editor ---------- */
+let editing = null;
+function openEditor(i) {
+  const e = SCH.entries.find(x => x.i === i);
+  const blank = !e.active && e.hour === 0 && e.minute === 0 && e.day === 1 && e.power === 1;
+  editing = { i, day: e.day, power: e.power };
+  $('#schedTitle').textContent = '#' + (i + 1);
+  $('#eActive').checked = blank ? true : e.active;
+  $('#eTime').value = blank ? '07:00' : `${pad(e.hour)}:${pad(e.minute)}`;
+  $('#eErr').textContent = '';
+  drawEditor();
+  $('#dlgSched').showModal();
+}
+function drawEditor() {
+  $('#eDays').innerHTML = DAYS.map((d, k) => `<button data-day="${k + 1}" class="${editing.day === k + 1 ? 'sel' : ''}">${d}</button>`).join('');
+  $('#ePower').innerHTML = [1, 2, 3, 4, 5].map(p => `<button data-pw="${p}" class="${editing.power === p ? 'on' : ''}">${p}</button>`).join('');
+}
+async function saveEditor() {
+  const m = /^(\d{1,2}):(\d{2})$/.exec($('#eTime').value);
+  if (!m) { $('#eErr').textContent = 'Indica una hora válida.'; return; }
+  const entry = { i: editing.i, active: $('#eActive').checked, day: editing.day, hour: +m[1], minute: +m[2], power: editing.power };
+  if (await send('sched/entry', JSON.stringify(entry))) {
+    const e = SCH.entries.find(x => x.i === entry.i);
+    Object.assign(e, { active: entry.active, day: entry.day, hour: entry.hour, minute: entry.minute, power: entry.power });
+    renderSchedule();
+    $('#dlgSched').close();
+  }
+}
+
+/* ---------- incoming data ---------- */
+function onState(j) {
+  S = j; lastMsg = Date.now();
+  if (S.event) {
+    if (lastEvent === null) lastEvent = S.event.id;
+    else if (S.event.id !== lastEvent) { lastEvent = S.event.id; if (S.event.msg) toast(S.event.msg, S.event.level); }
+  }
+  render();
+}
+function onSchedule(j) { SCH = j; renderSchedule(); }
+
+/* ---------- transports ---------- */
+const Local = {
+  async probe() {
+    try {
+      const r = await fetch('api/state', { cache: 'no-store', signal: AbortSignal.timeout(2500) });
+      if (!r.ok) return false;
+      const j = await r.json();
+      return j && typeof j.state === 'number';
+    } catch { return false; }
+  },
+  start() {
+    let n = 0;
+    const tick = async () => {
+      try {
+        const r = await fetch('api/state', { cache: 'no-store', signal: AbortSignal.timeout(4000) });
+        if (!r.ok) throw new Error(r.status);
+        onState(await r.json());
+        if (n++ % 5 === 0 || !SCH) { const s = await fetch('api/schedule', { cache: 'no-store' }); onSchedule(await s.json()); }
+        devOnline = true;
+        if (linkState !== 'ok') setLink('ok', 'local');
+      } catch { setLink('bad', 'sin enlace'); }
+      setTimeout(tick, 2000);
+    };
+    setLink('ok', 'local');
+    tick();
+  },
+  async send(cmd, payload) {
+    const r = await fetch('api/set/' + cmd, { method: 'POST', body: payload });
+    if (r.status === 503) throw new Error('la estufa está ocupada');
+    if (!r.ok) throw new Error('rechazado (' + r.status + ')');
+    setTimeout(async () => { try { const s = await fetch('api/schedule', { cache: 'no-store' }); onSchedule(await s.json()); } catch {} }, 1500);
+  },
+};
+
+const Mqtt = {
+  cfg: null, client: null,
+  load() { try { return JSON.parse(localStorage.getItem('mqttcfg')); } catch { return null; } },
+  async start(cfg) {
+    this.cfg = cfg;
+    setLink('wait', 'conectando…');
+    if (!window.mqtt) {
+      await new Promise((ok, ko) => { const s = document.createElement('script'); s.src = 'vendor/mqtt.min.js'; s.onload = ok; s.onerror = () => ko(new Error('no se pudo cargar mqtt.js')); document.head.appendChild(s); });
+    }
+    if (this.client) this.client.end(true);
+    const url = `wss://${cfg.host}:${cfg.port}/mqtt`;
+    const c = this.client = mqtt.connect(url, {
+      username: cfg.user, password: cfg.pass, clientId: 'web-' + Math.random().toString(16).slice(2, 10),
+      reconnectPeriod: 3000, keepalive: 30, connectTimeout: 10000, clean: true,
+    });
+    const b = cfg.base;
+    c.on('connect', () => {
+      setLink('ok', 'remoto');
+      c.subscribe([b + '/state', b + '/schedule', b + '/availability', b + '/event'], { qos: 1 });
+    });
+    c.on('reconnect', () => setLink('wait', 'reconectando…'));
+    c.on('offline', () => setLink('bad', 'sin enlace'));
+    c.on('error', e => { toast('Error MQTT: ' + (e.message || e), 'warn'); });
+    c.on('message', (t, m) => {
+      const txt = m.toString();
+      try {
+        if (t === b + '/state') onState(JSON.parse(txt));
+        else if (t === b + '/schedule') onSchedule(JSON.parse(txt));
+        else if (t === b + '/availability') { devOnline = txt === 'online'; render(); }
+        else if (t === b + '/event') { const e = JSON.parse(txt); if (e.msg) toast(e.msg, e.level); lastEvent = e.id; }
+      } catch (e) { console.warn('mensaje inválido', t, e); }
+    });
+  },
+  async send(cmd, payload) {
+    if (!this.client || !this.client.connected) throw new Error('sin conexión con el broker');
+    await new Promise((ok, ko) => this.client.publish(this.cfg.base + '/set/' + cmd, payload, { qos: 1, retain: false }, e => e ? ko(e) : ok()));
+  },
+};
+
+/* ---------- UI wiring ---------- */
+$('#btnPower').onclick = togglePower;
+$('#seg').onclick = e => { const b = e.target.closest('button'); if (b) setLevel(+b.dataset.p); };
+$('#timerChips').onclick = e => {
+  const c = e.target.closest('.chip'); if (!c || c.disabled) return;
+  if (c.id === 'timerCustom') { $('#dlgTimer').showModal(); return; }
+  setTimer(+c.dataset.min);
+};
+$('#tNo').onclick = () => $('#dlgTimer').close();
+$('#tYes').onclick = () => { const v = Math.round(+$('#tMin').value); if (v >= 1 && v <= 480) { $('#dlgTimer').close(); setTimer(v); } };
+$('#schedEnable').onchange = e => setSchedEnable(e.target.checked);
+$('#schedList').onclick = e => { const b = e.target.closest('[data-edit]'); if (b) openEditor(+b.dataset.edit); };
+$('#schedList').onchange = async e => {
+  const t = e.target.closest('[data-toggle]'); if (!t) return;
+  const en = SCH.entries.find(x => x.i === +t.dataset.toggle);
+  const next = { ...en, active: t.checked };
+  if (await send('sched/entry', JSON.stringify(next))) { en.active = t.checked; renderSchedule(); } else t.checked = !t.checked;
+};
+$('#eDays').onclick = e => { const b = e.target.closest('[data-day]'); if (b) { editing.day = +b.dataset.day; drawEditor(); } };
+$('#ePower').onclick = e => { const b = e.target.closest('[data-pw]'); if (b) { editing.power = +b.dataset.pw; drawEditor(); } };
+$('#eCancel').onclick = () => $('#dlgSched').close();
+$('#eSave').onclick = saveEditor;
+
+function openMqttDialog() {
+  const c = Mqtt.cfg || Mqtt.load() || {};
+  $('#mHost').value = c.host || ''; $('#mPort').value = c.port || 8884; $('#mUser').value = c.user || '';
+  $('#mPass').value = c.pass || ''; $('#mBase').value = c.base || ''; $('#mErr').textContent = '';
+  $('#dlgMqtt').showModal();
+}
+$('#mSave').onclick = () => {
+  const cfg = { host: $('#mHost').value.trim().replace(/^wss?:\/\//, '').replace(/[:\/].*$/, ''), port: +$('#mPort').value || 8884,
+    user: $('#mUser').value.trim(), pass: $('#mPass').value, base: $('#mBase').value.trim().replace(/\/+$/, '') };
+  if (!cfg.host || !cfg.base) { $('#mErr').textContent = 'Servidor y topic base son obligatorios.'; return; }
+  localStorage.setItem('mqttcfg', JSON.stringify(cfg));
+  $('#dlgMqtt').close();
+  S = null; SCH = null; lastEvent = null;
+  Mqtt.start(cfg).catch(e => toast(e.message, 'warn'));
+};
+$('#mForget').onclick = () => { localStorage.removeItem('mqttcfg'); if (Mqtt.client) Mqtt.client.end(true); $('#dlgMqtt').close(); location.reload(); };
+
+$('#btnSettings').onclick = async () => {
+  if (mode === 'mqtt') { openMqttDialog(); return; }
+  const kv = $('#infoKv'); kv.innerHTML = '';
+  try {
+    const i = await (await fetch('api/info', { cache: 'no-store' })).json();
+    const rows = [['Dispositivo', i.id], ['Versión', i.fw], ['Red', `${i.ssid} (${i.rssi} dBm)`], ['IP', i.ip], ['Nombre', i.host],
+      ['MQTT', i.mqttEnabled ? `${i.mqttStatus} · ${i.mqttHost}` : 'desactivado'], ['Topic base', i.base], ['Zona horaria', i.tz]];
+    rows.forEach(([k, v]) => {
+      const dt = document.createElement('dt'), dd = document.createElement('dd');
+      dt.textContent = k; dd.textContent = v; kv.append(dt, dd);
+    });
+  } catch { kv.textContent = 'No se pudo leer la información.'; }
+  $('#infoActions').innerHTML = '<button id="iClose">Cerrar</button><button class="pri" id="iSetup">Configuración</button>';
+  $('#iClose').onclick = () => $('#dlgInfo').close();
+  $('#iSetup').onclick = () => { location.href = '/setup'; };
+  $('#dlgInfo').showModal();
+};
+document.querySelectorAll('dialog').forEach(d => d.addEventListener('click', e => { if (e.target === d && d.id !== 'dlgMqtt') d.close(); }));
+setInterval(render, 5000);
+
+/* ---------- boot ---------- */
+(async function boot() {
+  const forced = new URLSearchParams(location.search).get('mode');
+  const local = forced === 'mqtt' ? false : await Local.probe();
+  if (local) {
+    mode = 'local'; transport = Local; Local.start();
+  } else {
+    mode = 'mqtt'; transport = Mqtt;
+    const l = document.createElement('link'); l.rel = 'manifest'; l.href = 'manifest.webmanifest'; document.head.appendChild(l);
+    if ('serviceWorker' in navigator && location.protocol === 'https:') navigator.serviceWorker.register('sw.js').catch(() => {});
+    const cfg = Mqtt.load();
+    if (cfg) Mqtt.start(cfg).catch(e => { setLink('bad', 'error'); toast(e.message, 'warn'); });
+    else { setLink('bad', 'sin configurar'); openMqttDialog(); }
+  }
+})();
+</script>
+</body>
+</html>

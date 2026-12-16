@@ -14,9 +14,7 @@ StoveComm gComm;
 
 StoveController gController;
 Scheduler gScheduler;
-BlynkInterface gBlynk;
 Terminal gTerminal;
-BlynkTimer gTimer;
 QueueHandle_t gCommandQueue = nullptr;
 
 void initGlobals() {
@@ -24,4 +22,46 @@ void initGlobals() {
     if (!gCommandQueue) {
         logInfo("[ERROR] Cola comandos no creada");
     }
+}
+
+bool sendCommand(const Command& c) {
+    if (!gCommandQueue) return false;
+    return xQueueSend(gCommandQueue, &c, pdMS_TO_TICKS(100)) == pdTRUE;
+}
+
+bool cmdStart() {
+    Command c; c.type = Command::START;
+    return sendCommand(c);
+}
+
+bool cmdShutdown() {
+    Command c; c.type = Command::SHUTDOWN;
+    return sendCommand(c);
+}
+
+bool cmdSetPower(uint8_t level) {
+    Command c; c.type = Command::SET_POWER; c.power = level;
+    return sendCommand(c);
+}
+
+bool cmdSetTimer(uint32_t minutes) {
+    Command c; c.type = Command::SET_TIMER; c.minutes = minutes;
+    return sendCommand(c);
+}
+
+bool cmdSchedEnable(bool enabled) {
+    Command c; c.type = Command::SCHED_ENABLE; c.schedActive = enabled;
+    return sendCommand(c);
+}
+
+bool cmdSchedApply(size_t idx, bool active, uint8_t day, uint8_t hour, uint8_t minute, uint8_t power) {
+    Command c;
+    c.type = Command::SCHED_APPLY;
+    c.schedIndex = idx;
+    c.schedActive = active;
+    c.schedDay = day;
+    c.schedHour = hour;
+    c.schedMinute = minute;
+    c.schedPower = power;
+    return sendCommand(c);
 }

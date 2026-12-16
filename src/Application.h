@@ -3,8 +3,8 @@
  * @brief Main application initialization and lifecycle management
  * 
  * This module encapsulates the entire application lifecycle, handling
- * initialization of all subsystems (hardware, WiFi, Blynk, components,
- * and FreeRTOS tasks) and managing the main execution loop.
+ * initialization of all subsystems (settings, components, FreeRTOS tasks,
+ * WiFi, web server and MQTT) and managing the main execution loop.
  */
 
 #pragma once
@@ -16,8 +16,8 @@
  * @brief Main application controller and lifecycle manager
  * 
  * Coordinates the startup sequence and runtime execution of all
- * application subsystems including WiFi, Blynk IoT, stove communication,
- * terminal interface, and FreeRTOS tasks.
+ * application subsystems including WiFi, MQTT, the local web UI,
+ * stove communication, terminal interface, and FreeRTOS tasks.
  */
 class Application {
 public:
@@ -25,37 +25,31 @@ public:
      * @brief Initialize all application subsystems
      * 
      * Performs complete system initialization in the correct order:
-     * 1. Hardware (Serial)
-     * 2. WiFi connection
-     * 3. Application components (stove, scheduler, etc.)
-     * 4. Blynk IoT platform
-     * 5. FreeRTOS tasks
+     * 1. Hardware (Serial) and persistent settings
+     * 2. Application components (stove, scheduler, etc.)
+     * 3. FreeRTOS tasks (the stove works even if the network is down)
+     * 4. WiFi (falls back to a setup access point), NTP, web server, MQTT
      */
     void initialize();
     
     /**
      * @brief Execute main application loop
      * 
-     * Processes Blynk events and timer callbacks. Called repeatedly
-     * from Arduino loop() function.
+     * Services WiFi housekeeping, the web server, OTA and MQTT.
+     * Called repeatedly from Arduino loop() function.
      */
     void run();
 
 private:
     /**
-     * @brief Initialize hardware interfaces (Serial port)
+     * @brief Initialize hardware interfaces (Serial port) and load settings
      */
     void initializeHardware();
     
     /**
-     * @brief Connect to WiFi network and configure NTP time
+     * @brief Connect to WiFi (or open the setup AP) and configure NTP time
      */
-    void initializeWiFi();
-    
-    /**
-     * @brief Initialize Blynk IoT connection and attach hooks
-     */
-    void initializeBlynk();
+    void initializeNetwork();
     
     /**
      * @brief Initialize application components (comm, controller, scheduler, etc.)
@@ -66,8 +60,6 @@ private:
      * @brief Create and start all FreeRTOS tasks
      */
     void initializeTasks();
-    
-    bool mWiFiConnected;  ///< WiFi connection status flag
 };
 
 /** @brief Global application instance */

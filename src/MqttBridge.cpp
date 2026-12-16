@@ -1,0 +1,275 @@
+#include "MqttBridge.h"
+#include "AppGlobals.h"
+#include "CaCert.h"
+#include "RemoteCommands.h"
+#include "Settings.h"
+#include "Telemetry.h"
+#include <WiFi.h>
+#include <time.h>
+
+MqttBridge gMqtt;
+
+namespace {
+
+bool clockValid() { return time(nullptr) > 1700000000; }
+
+}  // namespace
+
+void MqttBridge::begin() {
+  _mqtt.setBufferSize(2048);
+  _mqtt.setKeepAlive(30);
+  _mqtt.setSocketTimeout(10);
+  _mqtt.setCallback([this](char* t, uint8_t* payload, unsigned int len) {
+    String body;
+    body.reserve(len);
+    for (unsigned int i = 0; i < len; i++) body += (char)payload[i];
+    handleMessage(String(t), body);
+  });
+  reconfigure();
+}
+
+void MqttBridge::reconfigure() {
+  if (_mqtt.connected()) _mqtt.disconnect();
+  const DeviceSettings& s = gSettings.get();
+  _configured = gSettings.mqttEnabled();
+  _base = s.baseTopic;
+  _clientId = String("micronova-") + gSettings.deviceId();
+  _useTls = s.mqttPort != 1883;
+  _backoffMs = 5000;
+  _nextAttemptMs = 0;
+  _lastStable = "";
+  _lastSchedule = "";
+
+  if (!_configured) {
+    _status = "desactivado";
+    return;
+  }
+  if (_useTls) {
+    if (s.mqttInsecure) _tls.setInsecure();
+    else _tls.setCACert(ISRG_ROOT_X1);
+    _tls.setTimeout(10);
+    _mqtt.setClient(_tls);
+  } else {
+    _mqtt.setClient(_plain);
+  }
+  _mqtt.setServer(s.mqttHost.c_str(), s.mqttPort);
+  _status = "conectando";
+}
+
+void MqttBridge::tryConnect() {
+  const DeviceSettings& s = gSettings.get();
+
+  if (_useTls && !s.mqttInsecure && !clockValid()) {
+    _status = "esperando la hora (NTP)";
+    _nextAttemptMs = millis() + 2000;
+    return;
+  }
+
+  String will = topic("availability");
+  bool ok = _mqtt.connect(_clientId.c_str(),
+                          s.mqttUser.length() ? s.mqttUser.c_str() : nullptr,
+                          s.mqttUser.length() ? s.mqttPass.c_str() : nullptr,
+                          will.c_str(), 1, true, "offline");
+  if (ok) {
+    _backoffMs = 5000;
+    onConnected();
+    return;
+  }
+
+  int rc = _mqtt.state();
+  if (rc == 4 || rc == 5) {
+    _status = "credenciales rechazadas";
+  } else {
+    char err[80] = "";
+    if (_useTls) _tls.lastError(err, sizeof(err));
+    _status = String("sin conexion (rc=") + rc + (err[0] ? String(", ") + err : String("")) + ")";
+  }
+  logf("[MQTT] %s", _status.c_str());
+  _nextAttemptMs = millis() + _backoffMs;
+  _backoffMs = min<uint32_t>(_backoffMs * 2, 60000);
+}
+
+void MqttBridge::onConnected() {
+  _status = "conectado";
+  logInfo("[MQTT] Conectado.");
+  String setTopic = topic("set/#");
+  _mqtt.subscribe(setTopic.c_str(), 1);
+  // Retained messages arrive right after subscribing; never act on them.
+  _ignoreCmdUntilMs = millis() + 1500;
+
+  publishDiscovery();
+  _mqtt.publish(topic("availability").c_str(), "online", true);
+  _lastEventId = Telemetry::eventId();
+  _lastStable = "";
+  _lastSchedule = "";
+  _forcePublish = true;
+}
+
+void MqttBridge::publishDiscoveryEntity(const char* component, const char* objectId, JsonDocument& doc) {
+  String uid = String("micronova_") + gSettings.deviceId();
+  doc["~"] = _base;
+  doc["avty_t"] = "~/availability";
+  doc["uniq_id"] = uid + "_" + objectId;
+  doc["obj_id"] = uid + "_" + objectId;
+  doc["has_entity_name"] = true;
+  JsonObject dev = doc["dev"].to<JsonObject>();
+  dev["ids"].to<JsonArray>().add(uid);
+  dev["name"] = "Estufa de pellets";
+  dev["mf"] = "Micronova";
+  dev["mdl"] = "ESP32 controller";
+  dev["sw"] = FW_VERSION;
+
+  String payload;
+  serializeJson(doc, payload);
+  String t = String("homeassistant/") + component + "/" + uid + "/" + objectId + "/config";
+  _mqtt.publish(t.c_str(), payload.c_str(), true);
+}
+
+void MqttBridge::publishDiscovery() {
+  {
+    JsonDocument d;
+    d["name"] = "Estufa";
+    d["icon"] = "mdi:fire";
+    d["stat_t"] = "~/state";
+    d["val_tpl"] = "{{ 'ON' if value_json.on else 'OFF' }}";
+    d["cmd_t"] = "~/set/power";
+    publishDiscoveryEntity("switch", "power", d);
+  }
+  {
+    JsonDocument d;
+    d["name"] = "Potencia";
+    d["icon"] = "mdi:fire-circle";
+    d["stat_t"] = "~/state";
+    d["val_tpl"] = "{{ value_json.power }}";
+    d["cmd_t"] = "~/set/level";
+    d["min"] = 1;
+    d["max"] = 5;
+    d["step"] = 1;
+    d["mode"] = "slider";
+    publishDiscoveryEntity("number", "level", d);
+  }
+  {
+    JsonDocument d;
+    d["name"] = "Apagado automatico";
+    d["icon"] = "mdi:timer-outline";
+    d["stat_t"] = "~/state";
+    d["val_tpl"] = "{{ value_json.timerMin }}";
+    d["cmd_t"] = "~/set/timer";
+    d["min"] = 0;
+    d["max"] = AUTO_SHUTDOWN_MAX_MIN;
+    d["step"] = 5;
+    d["unit_of_meas"] = "min";
+    d["mode"] = "box";
+    publishDiscoveryEntity("number", "timer", d);
+  }
+  {
+    JsonDocument d;
+    d["name"] = "Programacion semanal";
+    d["icon"] = "mdi:calendar-clock";
+    d["stat_t"] = "~/state";
+    d["val_tpl"] = "{{ 'ON' if value_json.schedEnabled else 'OFF' }}";
+    d["cmd_t"] = "~/set/sched/enable";
+    publishDiscoveryEntity("switch", "sched", d);
+  }
+  {
+    JsonDocument d;
+    d["name"] = "Temperatura";
+    d["dev_cla"] = "temperature";
+    d["stat_cla"] = "measurement";
+    d["unit_of_meas"] = "°C";
+    d["stat_t"] = "~/state";
+    d["val_tpl"] = "{{ value_json.temp }}";
+    publishDiscoveryEntity("sensor", "temp", d);
+  }
+  {
+    JsonDocument d;
+    d["name"] = "Estado";
+    d["icon"] = "mdi:state-machine";
+    d["stat_t"] = "~/state";
+    d["val_tpl"] = "{{ value_json.stateName }}";
+    publishDiscoveryEntity("sensor", "state", d);
+  }
+  {
+    JsonDocument d;
+    d["name"] = "Ultimo aviso";
+    d["icon"] = "mdi:message-alert-outline";
+    d["ent_cat"] = "diagnostic";
+    d["stat_t"] = "~/state";
+    d["val_tpl"] = "{{ value_json.event.msg }}";
+    publishDiscoveryEntity("sensor", "event", d);
+  }
+  {
+    JsonDocument d;
+    d["name"] = "Senal WiFi";
+    d["dev_cla"] = "signal_strength";
+    d["ent_cat"] = "diagnostic";
+    d["unit_of_meas"] = "dBm";
+    d["stat_t"] = "~/state";
+    d["val_tpl"] = "{{ value_json.rssi }}";
+    publishDiscoveryEntity("sensor", "rssi", d);
+  }
+}
+
+void MqttBridge::publishState() {
+  String full = Telemetry::stateJson(false);
+  _mqtt.publish(topic("state").c_str(), full.c_str(), true);
+  _lastPublishMs = millis();
+}
+
+void MqttBridge::loop() {
+  if (!_configured) return;
+
+  if (WiFi.status() != WL_CONNECTED) {
+    _status = "sin WiFi";
+    return;
+  }
+
+  uint32_t now = millis();
+  if (!_mqtt.connected()) {
+    if ((int32_t)(now - _nextAttemptMs) >= 0) tryConnect();
+    return;
+  }
+
+  _mqtt.loop();
+  if (!_mqtt.connected()) return;
+
+  if (now - _lastCheckMs < 500) return;
+  _lastCheckMs = now;
+
+  uint32_t evId = Telemetry::eventId();
+  if (evId != _lastEventId) {
+    _lastEventId = evId;
+    String ev = Telemetry::lastEventJson();
+    _mqtt.publish(topic("event").c_str(), ev.c_str(), false);
+  }
+
+  String stable = Telemetry::stateJson(true);
+  bool changed = stable != _lastStable;
+  bool heartbeat = (now - _lastPublishMs) >= STATE_HEARTBEAT_MS;
+  if (_forcePublish || heartbeat || (changed && (now - _lastPublishMs) >= STATE_PUBLISH_MIN_INTERVAL_MS)) {
+    publishState();
+    _lastStable = stable;
+  }
+
+  String sch = Telemetry::scheduleJson();
+  if (_forcePublish || sch != _lastSchedule) {
+    _mqtt.publish(topic("schedule").c_str(), sch.c_str(), true);
+    _lastSchedule = sch;
+  }
+  _forcePublish = false;
+}
+
+void MqttBridge::handleMessage(const String& t, const String& payload) {
+  String prefix = _base + "/set/";
+  if (!t.startsWith(prefix)) return;
+  if ((int32_t)(millis() - _ignoreCmdUntilMs) < 0) {
+    logf("[MQTT] Ignorado (mensaje retenido): %s", t.c_str());
+    return;
+  }
+  String sub = t.substring(prefix.length());
+  logf("[MQTT] cmd %s = %s", sub.c_str(), payload.c_str());
+
+  RemoteResult r = handleRemoteCommand(sub, payload);
+  if (r == RemoteResult::QueueFull) Telemetry::pushEvent("warn", "Cola de comandos llena, comando descartado");
+  if (r != RemoteResult::Invalid) _forcePublish = true;
+}

@@ -519,7 +519,7 @@ void Terminal::cmdWifi(const String& rest){
   }
   if (rest=="erase"){
     gWiFiMgr.eraseCredentials();
-    _serial->print("\r\n[WiFi] Borrado. Tras reboot volverá a defaults.");
+    _serial->print("\r\n[WiFi] Borrado. Tras reboot se abrirá el AP de configuración.");
     return;
   }
   _serial->print("\r\nUso: wifi show | set \"SSID\" \"PASS\" | reconnect | save | erase");

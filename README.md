@@ -5,7 +5,7 @@
 [![License: GPL-3.0](https://img.shields.io/badge/License-GPL%203.0-blue.svg)](https://www.gnu.org/licenses/gpl-3.0)
 [![Platform: ESP32](https://img.shields.io/badge/Platform-ESP32-blue.svg)](https://www.espressif.com/en/products/socs/esp32)
 [![Framework: Arduino](https://img.shields.io/badge/Framework-Arduino-00979D.svg)](https://www.arduino.cc/)
-[![IoT: Blynk](https://img.shields.io/badge/IoT-Blynk-00D4FF.svg)](https://blynk.io/)
+[![IoT: MQTT](https://img.shields.io/badge/IoT-MQTT%20%2B%20Home%20Assistant-660066.svg)](https://mqtt.org/)
 
 **Advanced remote control and automation system for Micronova-based pellet stoves**
 
@@ -26,7 +26,10 @@
 ## 🎯 Características
 
 ### Control Remoto y Local
-- ✅ **Control WiFi mediante Blynk** - Interfaz móvil y web para control desde cualquier lugar
+- ✅ **Acceso remoto sin abrir puertos** - La estufa se conecta *hacia fuera* a un broker MQTT con TLS: funciona detrás de Starlink (CGNAT)
+- ✅ **Panel web / PWA** - Se instala en el móvil; el mismo panel funciona en local (`http://estufa.local`) y en remoto (GitHub Pages)
+- ✅ **Home Assistant** - Autodescubrimiento MQTT (interruptor, potencia, temporizador, temperatura, estado)
+- ✅ **Configuración sin recompilar** - Portal WiFi de configuración, ajustes en memoria no volátil y actualización OTA
 - ✅ **Terminal Serial Interactivo** - Consola VT100 para control y diagnóstico local
 - ✅ **Encendido/Apagado Inteligente** - Con protección de tiempo mínimo de funcionamiento
 - ✅ **Ajuste de Potencia** - 5 niveles de potencia con retroalimentación en tiempo real
@@ -96,7 +99,7 @@ GND       -->  GND común
 ### Requisitos Previos
 - [PlatformIO IDE](https://platformio.org/install/ide?install=vscode) (recomendado) o Arduino IDE
 - ESP32 board support instalado
-- Cuenta en [Blynk.io](https://blynk.io/) (plan gratuito disponible)
+- Un broker MQTT con TLS y WebSocket (p. ej. cuenta gratuita de [HiveMQ Cloud](https://www.hivemq.com/mqtt-cloud-broker/)) para el acceso remoto
 
 ### Pasos de Instalación
 
@@ -106,15 +109,12 @@ GND       -->  GND común
    cd micronova-pellets-stove
    ```
 
-2. **Configurar credenciales en `src/Config.h`**
-   ```cpp
-   // WiFi
-   static const char* WIFI_SSID = "Tu_SSID";
-   static const char* WIFI_PASS = "Tu_Password";
-   
-   // Blynk
-   #define BLYNK_AUTH_TOKEN "Tu_Token_Blynk"
+2. **Compilar y cargar por USB** (la primera vez; después puedes usar OTA)
+   ```bash
+   pio run --target upload
    ```
+
+   No hay credenciales en el código: WiFi, MQTT y contraseña se configuran en el propio dispositivo (ver [Primer arranque](#primer-arranque)).
 
 3. **Ajustar pines GPIO si es necesario**
    ```cpp
@@ -137,25 +137,49 @@ GND       -->  GND común
    - Usa el comando de terminal `ram <dirección>` para explorar
    - Consulta la sección [Protocolo Micronova](#protocolo-micronova) más abajo
 
-5. **Compilar y cargar**
-   ```bash
-   pio run --target upload
-   ```
+### Primer arranque
 
-   O desde PlatformIO IDE: `PlatformIO: Upload`
+1. Sin WiFi configurada, la estufa abre la red **`Estufa-Setup-xxxxxx`** (clave `pellets1234`, cámbiala en `Config.h`). Conéctate con el móvil: se abre solo la página de configuración (o entra en `http://192.168.4.1/setup`).
+2. Indica tu WiFi, los datos del broker MQTT y, si quieres, una contraseña para la web/OTA (usuario `admin`). Pulsa **Guardar y reiniciar**.
+3. Desde tu red local, el panel está en **`http://estufa.local`** y la configuración en `/setup`.
+4. Si tras un corte de luz el router tarda en arrancar, la estufa reintenta la WiFi cada 30 s y cierra el AP al conectar; mientras tanto el control de la estufa sigue funcionando.
 
-### Configuración de Blynk
+### Acceso remoto (sin abrir puertos)
 
-1. Crear nuevo template con el ID: `BLYNK_TEMPLATE_ID`
-2. Configurar los siguientes Virtual Pins:
-   - V0: Stove State (Display - Numeric)
-   - V1: Ambient Temperature (Display - °C)
-   - V2: Power Level Read (Display - Numeric)
-   - V3: Power Level Write (Slider 1-5)
-   - V4: On/Off Switch (Switch)
-   - V6: Set Timer (Input - Minutes)
-   - V7: State String (Display - Text)
-   - V8-V20: Scheduler controls (ver Config.h para detalles)
+Starlink usa CGNAT, así que no se pueden abrir puertos. En lugar de eso, el ESP32 abre una conexión *saliente* cifrada a un broker MQTT en la nube y tu móvil se conecta al mismo broker:
+
+```
+ ESP32 ──TLS 8883──►  Broker MQTT (HiveMQ Cloud)  ◄──WSS 8884── Panel web / Home Assistant
+```
+
+1. Crea un clúster gratuito en HiveMQ Cloud y, en *Access Management*, **dos credenciales**: una para el ESP32 y otra para el panel web (así puedes revocarlas por separado).
+2. Introduce en `/setup` del ESP32: servidor (`xxxx.s1.eu.hivemq.cloud`), puerto `8883`, usuario/clave del ESP32 y el topic base (por defecto `micronova/<id>`).
+3. **Panel web remoto**: haz fork/push del repo y activa *Settings → Pages → Source: GitHub Actions*. El workflow `.github/workflows/pages.yml` publica la carpeta [web/](web). Abre la URL, introduce servidor, puerto `8884`, credenciales del panel y el mismo topic base. Los datos se guardan solo en tu navegador. Instálalo como app desde el menú del navegador.
+4. **Home Assistant**: con la integración MQTT apuntando al mismo broker, aparece solo el dispositivo «Estufa de pellets».
+
+> **Seguridad**: cualquiera con credenciales del broker puede encender la estufa. Usa contraseñas fuertes y, si tu plan lo permite, limita al usuario del panel a publicar en `<base>/set/#` y leer el resto. El ESP32 ignora los mensajes retenidos en `set/*` para que un comando antiguo no vuelva a encender la estufa tras una reconexión, y se mantiene la protección de tiempo mínimo de encendido.
+
+### Topics MQTT
+
+| Topic | Dirección | Contenido |
+|-------|-----------|-----------|
+| `<base>/availability` | ESP32 → | `online` / `offline` (retenido, last will) |
+| `<base>/state` | ESP32 → | JSON de estado (retenido) |
+| `<base>/schedule` | ESP32 → | JSON de la programación (retenido) |
+| `<base>/event` | ESP32 → | Avisos (apagado denegado, etc.) |
+| `<base>/set/power` | → ESP32 | `ON` / `OFF` |
+| `<base>/set/level` | → ESP32 | `1`..`5` |
+| `<base>/set/timer` | → ESP32 | minutos (`0` cancela) |
+| `<base>/set/sched/enable` | → ESP32 | `ON` / `OFF` |
+| `<base>/set/sched/entry` | → ESP32 | `{"i":0,"active":true,"day":1,"hour":7,"minute":30,"power":3}` |
+
+La API local (`http://estufa.local/api/state`, `POST /api/set/<comando>`) usa los mismos comandos.
+
+### Actualización OTA
+
+Sube `.pio/build/esp32dev/firmware.bin` desde `http://estufa.local/update`, o usa `pio run -t upload --upload-port estufa.local` (ArduinoOTA). La zona horaria del programador (por defecto Europa/Madrid) se cambia en `/setup`.
+
+> **Migración desde Blynk**: la versión anterior usaba Blynk y fijaba la hora en UTC, por lo que las programaciones se disparaban con la hora UTC. Ahora usan la zona horaria configurada. Las programaciones se guardan en memoria no volátil y sobreviven a reinicios.
 
 ## 🖥️ Uso
 
@@ -182,29 +206,37 @@ Timer:
   timer status
 ```
 
-### Control por Blynk
+### Panel web / Home Assistant
 
-Usar la aplicación móvil de Blynk para:
+Desde el panel (local o remoto) o Home Assistant puedes:
 - Encender/apagar la estufa remotamente
 - Ajustar nivel de potencia
 - Configurar temporizadores
-- Programar encendidos automáticos
-- Monitorear temperatura y estado
+- Programar encendidos automáticos (se guardan en memoria no volátil)
+- Monitorear temperatura y estado, y recibir avisos (p. ej. apagado denegado por seguridad)
 
 ## 📚 Estructura del Proyecto
 
 ```
 micronova-pellets/
 ├── src/
-│   ├── main.cpp              # Punto de entrada y tareas FreeRTOS
-│   ├── Config.h              # Configuración global
+│   ├── main.cpp              # Punto de entrada
+│   ├── Application.{h,cpp}       # Arranque y bucle principal
+│   ├── Config.h                  # Configuración global
+│   ├── Settings.{h,cpp}          # Ajustes persistentes (MQTT, zona horaria, contraseña)
 │   ├── StoveController.{h,cpp}   # Lógica principal de control
 │   ├── StoveComm.{h,cpp}         # Comunicación hardware UART
 │   ├── SimStoveComm.{h,cpp}      # Simulador para testing
-│   ├── BlynkInterface.{h,cpp}    # Interfaz Blynk IoT
+│   ├── MqttBridge.{h,cpp}        # MQTT + autodescubrimiento Home Assistant
+│   ├── WebUI.{h,cpp}             # Servidor web local, API, setup y OTA
+│   ├── RemoteCommands.{h,cpp}    # Validación común de comandos MQTT/web
+│   ├── Telemetry.{h,cpp}         # JSON de estado y avisos
+│   ├── WiFiManager.{h,cpp}       # WiFi y AP de configuración
 │   ├── Scheduler.{h,cpp}         # Programador semanal
 │   ├── Terminal.{h,cpp}          # Terminal interactivo
 │   └── IStoveComm.h              # Interfaz abstracta
+├── web/                      # Panel PWA (se publica en GitHub Pages)
+├── .github/workflows/pages.yml
 ├── platformio.ini            # Configuración PlatformIO
 ├── LICENSE                   # GPL-3.0
 └── README.md                 # Este archivo
@@ -288,8 +320,7 @@ Por favor, **mantén esta nota y el copyright**.
 ## 🙏 Reconocimientos
 
 - Basado en el trabajo de [philibertc/micronova_controller](https://github.com/philibertc/micronova_controller)
-- Comunidad ESP32 y Arduino
-- Equipo de Blynk IoT
+- Comunidad ESP32, Arduino, MQTT y Home Assistant
 
 ---
 
@@ -298,7 +329,10 @@ Por favor, **mantén esta nota y el copyright**.
 ## 🎯 Features
 
 ### Remote and Local Control
-- ✅ **WiFi Control via Blynk** - Mobile and web interface for control from anywhere
+- ✅ **Remote access without opening ports** - The stove connects *outbound* to a TLS MQTT broker, so it works behind Starlink (CGNAT)
+- ✅ **Web dashboard / PWA** - Installable on your phone; the same page works locally (`http://estufa.local`) and remotely (GitHub Pages)
+- ✅ **Home Assistant** - MQTT auto-discovery (switch, power, timer, temperature, state)
+- ✅ **No recompiling to configure** - WiFi setup portal, settings in non-volatile storage and OTA updates
 - ✅ **Interactive Serial Terminal** - VT100 console for local control and diagnostics
 - ✅ **Smart On/Off Control** - With minimum runtime protection
 - ✅ **Power Adjustment** - 5 power levels with real-time feedback
@@ -368,7 +402,7 @@ GND       -->  Common GND
 ### Prerequisites
 - [PlatformIO IDE](https://platformio.org/install/ide?install=vscode) (recommended) or Arduino IDE
 - ESP32 board support installed
-- [Blynk.io](https://blynk.io/) account (free plan available)
+- A TLS + WebSocket MQTT broker (e.g. a free [HiveMQ Cloud](https://www.hivemq.com/mqtt-cloud-broker/) account) for remote access
 
 ### Installation Steps
 
@@ -378,15 +412,12 @@ GND       -->  Common GND
    cd micronova-pellets-stove
    ```
 
-2. **Configure credentials in `src/Config.h`**
-   ```cpp
-   // WiFi
-   static const char* WIFI_SSID = "Your_SSID";
-   static const char* WIFI_PASS = "Your_Password";
-   
-   // Blynk
-   #define BLYNK_AUTH_TOKEN "Your_Blynk_Token"
+2. **Build and upload over USB** (first time only; later you can use OTA)
+   ```bash
+   pio run --target upload
    ```
+
+   There are no credentials in the code: WiFi, MQTT and password are configured on the device itself (see [First boot](#first-boot)).
 
 3. **Adjust GPIO pins if necessary**
    ```cpp
@@ -409,25 +440,49 @@ GND       -->  Common GND
    - Use terminal command `ram <address>` to explore
    - Check the [Micronova Protocol](#micronova-protocol-1) section below
 
-5. **Build and upload**
-   ```bash
-   pio run --target upload
-   ```
+### First boot
 
-   Or from PlatformIO IDE: `PlatformIO: Upload`
+1. With no WiFi configured the stove opens the **`Estufa-Setup-xxxxxx`** network (password `pellets1234`, change it in `Config.h`). Connect with your phone: the setup page opens automatically (or browse to `http://192.168.4.1/setup`).
+2. Enter your WiFi, the MQTT broker details and, optionally, a password for the web UI/OTA (user `admin`). Press **Guardar y reiniciar** (save and reboot).
+3. On your LAN the dashboard is at **`http://estufa.local`** and the configuration at `/setup`.
+4. If the router is slow to boot after a power cut, the stove retries WiFi every 30 s and closes the AP once connected; stove control keeps working meanwhile.
 
-### Blynk Configuration
+### Remote access (no port forwarding)
 
-1. Create new template with ID: `BLYNK_TEMPLATE_ID`
-2. Configure the following Virtual Pins:
-   - V0: Stove State (Display - Numeric)
-   - V1: Ambient Temperature (Display - °C)
-   - V2: Power Level Read (Display - Numeric)
-   - V3: Power Level Write (Slider 1-5)
-   - V4: On/Off Switch (Switch)
-   - V6: Set Timer (Input - Minutes)
-   - V7: State String (Display - Text)
-   - V8-V20: Scheduler controls (see Config.h for details)
+Starlink uses CGNAT, so ports cannot be opened. Instead the ESP32 makes an *outbound* encrypted connection to a cloud MQTT broker and your phone connects to the same broker:
+
+```
+ ESP32 ──TLS 8883──►  MQTT broker (HiveMQ Cloud)  ◄──WSS 8884── Web dashboard / Home Assistant
+```
+
+1. Create a free HiveMQ Cloud cluster and, under *Access Management*, **two credentials**: one for the ESP32 and one for the web dashboard (so they can be revoked independently).
+2. In the ESP32 `/setup` page enter: host (`xxxx.s1.eu.hivemq.cloud`), port `8883`, the ESP32 credentials and the base topic (default `micronova/<id>`).
+3. **Remote dashboard**: fork/push the repo and enable *Settings → Pages → Source: GitHub Actions*. The `.github/workflows/pages.yml` workflow publishes the [web/](web) folder. Open the URL and enter host, port `8884`, the dashboard credentials and the same base topic. They are stored only in your browser. Install it as an app from the browser menu.
+4. **Home Assistant**: with the MQTT integration pointing at the same broker, the "Estufa de pellets" device appears automatically.
+
+> **Security**: anyone with broker credentials can start the stove. Use strong passwords and, if your plan allows it, restrict the dashboard user to publish on `<base>/set/#` and read everything else. The ESP32 ignores retained messages on `set/*` so a stale command can never relight the stove after a reconnect, and the minimum-on-time protection is still enforced.
+
+### MQTT topics
+
+| Topic | Direction | Payload |
+|-------|-----------|---------|
+| `<base>/availability` | ESP32 → | `online` / `offline` (retained, last will) |
+| `<base>/state` | ESP32 → | State JSON (retained) |
+| `<base>/schedule` | ESP32 → | Schedule JSON (retained) |
+| `<base>/event` | ESP32 → | Notices (shutdown denied, etc.) |
+| `<base>/set/power` | → ESP32 | `ON` / `OFF` |
+| `<base>/set/level` | → ESP32 | `1`..`5` |
+| `<base>/set/timer` | → ESP32 | minutes (`0` cancels) |
+| `<base>/set/sched/enable` | → ESP32 | `ON` / `OFF` |
+| `<base>/set/sched/entry` | → ESP32 | `{"i":0,"active":true,"day":1,"hour":7,"minute":30,"power":3}` |
+
+The local API (`http://estufa.local/api/state`, `POST /api/set/<command>`) uses the same commands.
+
+### OTA updates
+
+Upload `.pio/build/esp32dev/firmware.bin` at `http://estufa.local/update`, or use `pio run -t upload --upload-port estufa.local` (ArduinoOTA). The scheduler timezone (Europe/Madrid by default) is changed in `/setup`.
+
+> **Migrating from Blynk**: the previous version used Blynk and set the clock to UTC, so schedules fired at UTC time. They now use the configured timezone. Schedules are stored in non-volatile memory and survive reboots.
 
 ## 🖥️ Usage
 
@@ -454,29 +509,37 @@ Timer:
   timer status
 ```
 
-### Blynk Control
+### Web dashboard / Home Assistant
 
-Use the Blynk mobile app to:
-- Turn stove on/off remotely
+From the dashboard (local or remote) or Home Assistant you can:
+- Turn the stove on/off remotely
 - Adjust power level
 - Set timers
-- Schedule automatic starts
-- Monitor temperature and status
+- Schedule automatic starts (stored in non-volatile memory)
+- Monitor temperature and status, and receive notices (e.g. shutdown denied for safety)
 
 ## 📚 Project Structure
 
 ```
 micronova-pellets/
 ├── src/
-│   ├── main.cpp              # Entry point and FreeRTOS tasks
-│   ├── Config.h              # Global configuration
+│   ├── main.cpp              # Entry point
+│   ├── Application.{h,cpp}       # Startup and main loop
+│   ├── Config.h                  # Global configuration
+│   ├── Settings.{h,cpp}          # Persistent settings (MQTT, timezone, password)
 │   ├── StoveController.{h,cpp}   # Main control logic
 │   ├── StoveComm.{h,cpp}         # Hardware UART communication
 │   ├── SimStoveComm.{h,cpp}      # Simulator for testing
-│   ├── BlynkInterface.{h,cpp}    # Blynk IoT interface
+│   ├── MqttBridge.{h,cpp}        # MQTT + Home Assistant discovery
+│   ├── WebUI.{h,cpp}             # Local web server, API, setup and OTA
+│   ├── RemoteCommands.{h,cpp}    # Shared MQTT/web command validation
+│   ├── Telemetry.{h,cpp}         # State JSON and notices
+│   ├── WiFiManager.{h,cpp}       # WiFi and setup AP
 │   ├── Scheduler.{h,cpp}         # Weekly scheduler
 │   ├── Terminal.{h,cpp}          # Interactive terminal
 │   └── IStoveComm.h              # Abstract interface
+├── web/                      # PWA dashboard (published to GitHub Pages)
+├── .github/workflows/pages.yml
 ├── platformio.ini            # PlatformIO configuration
 ├── LICENSE                   # GPL-3.0
 └── README.md                 # This file
@@ -561,7 +624,7 @@ Please **keep this notice and copyright**.
 
 - Based on work by [philibertc/micronova_controller](https://github.com/philibertc/micronova_controller)
 - ESP32 and Arduino community
-- Blynk IoT team
+- ESP32, Arduino, MQTT and Home Assistant communities
 
 ---
 

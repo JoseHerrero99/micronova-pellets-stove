@@ -1,0 +1,47 @@
+/**
+ * @file WebUI.h
+ * @brief Local web server: dashboard, JSON API, setup portal and OTA updates
+ *
+ * Routes:
+ *   GET  /                 dashboard (same page used remotely, talks to /api here)
+ *   GET  /api/state        device state (see Telemetry::stateJson)
+ *   GET  /api/schedule     scheduler (see Telemetry::scheduleJson)
+ *   GET  /api/info         network / MQTT info
+ *   POST /api/set/<cmd>    same commands as MQTT (see RemoteCommands.h)
+ *   GET  /setup            WiFi / MQTT / general configuration
+ *   GET  /update           firmware upload (OTA)
+ */
+
+#pragma once
+
+#include <Arduino.h>
+#include <WebServer.h>
+#include <DNSServer.h>
+
+class WebUI {
+public:
+  void begin();
+  void loop();
+
+private:
+  WebServer _srv{80};
+  DNSServer _dns;
+  bool _dnsRunning = false;
+  uint32_t _restartAtMs = 0;
+  bool _otaOk = false;
+
+  bool authorized();
+  void sendJson(int code, const String& body);
+  void sendDashboard();
+  void sendSetupPage(const String& notice = "");
+  void handleSetupSave();
+  void handleCommand(const String& name);
+  void handleScan();
+  void handleInfo();
+  void handleUpdatePage();
+  void handleUpdateDone();
+  void handleUpdateUpload();
+  void scheduleRestart(uint32_t delayMs = 1200) { _restartAtMs = millis() + delayMs; }
+};
+
+extern WebUI gWeb;

@@ -1,0 +1,14 @@
+{
+  "name": "Estufa de pellets",
+  "short_name": "Estufa",
+  "description": "Control remoto de la estufa de pellets Micronova",
+  "lang": "es",
+  "start_url": "./",
+  "scope": "./",
+  "display": "standalone",
+  "background_color": "#0f0d0b",
+  "theme_color": "#0f0d0b",
+  "icons": [
+    { "src": "icon.svg", "sizes": "any", "type": "image/svg+xml", "purpose": "any" }
+  ]
+}

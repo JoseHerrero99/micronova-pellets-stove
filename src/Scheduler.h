@@ -161,6 +161,12 @@ public:
   String buildSummary();
 
 private:
+  /** @brief Restore entries and global flag from NVS (called by begin()) */
+  void load();
+
+  /** @brief Persist entries and global flag to NVS */
+  void save();
+
   // ========================================================================
   // Internal State
   // ========================================================================
