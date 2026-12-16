@@ -88,14 +88,14 @@ void StoveController::noteComm(bool ok){
     _commFails = 0;
     if (!_commOk){
       _commOk = true;
-      emit("info", "Comunicación con la estufa restablecida");
+      emit("info", "ComunicaciÃ³n con la estufa restablecida");
     }
     return;
   }
   if (_commFails < 255) _commFails++;
   if (_commOk && _commFails >= STOVE_COMM_FAIL_THRESHOLD){
     _commOk = false;
-    emit("error", "Sin comunicación con la estufa: revisa el cable y el circuito");
+    emit("error", "Sin comunicaciÃ³n con la estufa: revisa el cable y el circuito");
   }
 }
 
@@ -170,8 +170,8 @@ void StoveController::poll(){
       _alarmAnnouncedRaw = snap.rawStateValue;
       char msg[112];
       String d = displayText();
-      if (d.length()) snprintf(msg, sizeof(msg), "ALARMA: %s (código %u)", d.c_str(), (unsigned)snap.rawStateValue);
-      else snprintf(msg, sizeof(msg), "ALARMA de la estufa (código %u)", (unsigned)snap.rawStateValue);
+      if (d.length()) snprintf(msg, sizeof(msg), "ALARMA: %s (cÃ³digo %u)", d.c_str(), (unsigned)snap.rawStateValue);
+      else snprintf(msg, sizeof(msg), "ALARMA de la estufa (cÃ³digo %u)", (unsigned)snap.rawStateValue);
       emit("error", msg);
     }
   } else {
@@ -192,7 +192,7 @@ bool StoveController::startStove(){
   if (refreshState()){
     StoveRunState st = getStatusSnapshot().state;
     if (st == STOVE_FINAL_CLEAN){
-      emit("warn", "La estufa está terminando de apagarse: espera a que acabe para encenderla");
+      emit("warn", "La estufa estÃ¡ terminando de apagarse: espera a que acabe para encenderla");
       _startInProgress = false;
       return false;
     }
@@ -301,7 +301,7 @@ PowerResult StoveController::setPowerLevel(uint8_t level){
       (st == STOVE_OFF && recentStart)){
     _pendingPower = level;
     _pendingSince = millis();
-    logf("Potencia %u aplazada hasta que la estufa esté funcionando.", level);
+    logf("Potencia %u aplazada hasta que la estufa estÃ© funcionando.", level);
     return PowerResult::Deferred;
   }
   if (st == STOVE_OFF){
@@ -357,49 +357,55 @@ bool StoveController::applyTargetPower(uint8_t target, int maxRounds, bool quiet
   bool ok = readPower(cur);
   if (!ok && !quiet) emit("warn", "No se pudo leer la potencia actual de la estufa");
 
-  for (int round = 0; ok && round < maxRounds && cur != target; round++){
-    int delta = (int)target - (int)cur;
-    int dir = delta > 0 ? 1 : -1;
-    bool up = (delta > 0) != _powerKeysInverted;
+  // Step by step: one key press, then watch the real level until it changes, then decide the next
+  // press from what was actually read. This does not depend on how the keys behave (whether the
+  // first press only wakes the display, whether the level wraps around, auto-repeat...).
+  int maxSteps = maxRounds * 4;
+  int noChange = 0;
+  for (int step = 0; ok && step < maxSteps && cur != target; step++){
+    int dir = target > cur ? 1 : -1;
+    bool up = (dir > 0) != _powerKeysInverted;
     uint8_t key = up ? COMMAND_POWER_UP : COMMAND_POWER_DOWN;
-    // The first key press only wakes the display up, but only if it went to sleep
-    uint32_t gap = _powerKeyUsed ? (millis() - _lastPowerKeyMs) : 0xFFFFFFFFUL;
-    bool wake = gap > _awakeWindowMs;
-    int presses = abs(delta) + (wake ? 1 : 0);
 
-    logf("Potencia %u -> %u (ronda %d, %d pulsaciones%s)", cur, target, round + 1, presses, wake ? ", con despertar" : "");
-    for (int i = 0; i < presses; i++){
-      _comm->writeRAM(RAM_ADDR_COMMAND, key);
-      _lastPowerKeyMs = millis();
-      _powerKeyUsed = true;
-      vTaskDelay(pdMS_TO_TICKS(POWER_PRESS_GAP_MS));
+    _comm->writeRAM(RAM_ADDR_COMMAND, key);
+    _lastPowerKeyMs = millis();
+    _powerKeyUsed = true;
+
+    uint8_t after = cur;
+    bool changed = false;
+    for (uint32_t waited = 0; waited < POWER_STEP_WAIT_MS; waited += 400){
+      vTaskDelay(pdMS_TO_TICKS(400));
+      if (!readPower(after)){ ok = false; break; }
+      if (after != cur){ changed = true; break; }
     }
-    vTaskDelay(pdMS_TO_TICKS(POWER_SETTLE_MS));
-
-    uint8_t after;
-    if (!readPower(after)){
+    if (!ok){
       if (!quiet) emit("warn", "No se pudo verificar el cambio de potencia");
-      ok = false;
       break;
     }
-    int moved = ((int)after - (int)cur) * dir;  // levels gained in the intended direction
-    // What the keys do while the stove is off may differ, so only learn from a running stove
-    if (!quiet){
-      // The level moved the wrong way: this stove has the keys the other way round
-      if (moved < 0){
-        _powerKeysInverted = !_powerKeysInverted;
-        emit("warn", "Las teclas de potencia responden al revés: corrigiendo");
-      }
-      // Learn the display wake window from how many presses were really effective.
-      // Skip when the stove is at a limit, where presses are legitimately ignored.
-      int expected = (int)cur + dir * (presses - (wake ? 1 : 0));
-      if (moved >= 0 && after != 1 && after != 5 && expected >= 1 && expected <= 5){
-        int lost = presses - moved;
-        if (wake && lost == 0) _awakeWindowMs = min<uint32_t>(15000, max<uint32_t>(_awakeWindowMs, gap + 1500));
-        else if (!wake && lost == 1) _awakeWindowMs = max<uint32_t>(500, min<uint32_t>(_awakeWindowMs, gap > 1000 ? gap - 500 : 500));
-      }
+    logf("Potencia %u -> %u: tecla %s, nivel leido %u%s", cur, target, up ? "UP" : "DOWN", after, changed ? "" : " (sin cambio)");
+
+    if (!changed){
+      // First press only woke the display up, or the key was ignored: try again, but not forever
+      if (++noChange >= 3) break;
+      vTaskDelay(pdMS_TO_TICKS(600));
+      continue;
+    }
+    noChange = 0;
+    int moved = ((int)after - (int)cur) * dir;
+    // A single level the wrong way (not a jump at the limits) means the keys are swapped
+    if (!quiet && moved == -1){
+      _powerKeysInverted = !_powerKeysInverted;
+      emit("warn", "Las teclas de potencia responden al revés: corrigiendo");
     }
     cur = after;
+    vTaskDelay(pdMS_TO_TICKS(500));
+  }
+
+  if (ok && cur == target){
+    // Let the stove settle and confirm it kept the value
+    vTaskDelay(pdMS_TO_TICKS(1500));
+    uint8_t fin;
+    if (readPower(fin)) cur = fin;
   }
 
   _powerAdjustInProgress = false;
@@ -413,7 +419,6 @@ bool StoveController::applyTargetPower(uint8_t target, int maxRounds, bool quiet
   }
   return ok;
 }
-
 // ---------------------------------------------------------------------------
 // Status
 // ---------------------------------------------------------------------------
@@ -471,7 +476,7 @@ uint32_t StoveController::setAutoShutdown(uint32_t minutes){
   if (requestedMs < safetyRemainingMs){
     requestedMs = safetyRemainingMs;
     minutes = (requestedMs + 59999UL)/60000UL;
-    logf("Auto-shutdown adjusted to remaining safety minimum (%u ms ≈ %u min).",
+    logf("Auto-shutdown adjusted to remaining safety minimum (%u ms â‰ˆ %u min).",
          (unsigned)safetyRemainingMs, (unsigned)minutes);
   }
 

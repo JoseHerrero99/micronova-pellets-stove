@@ -267,6 +267,9 @@
 /** @brief Timeout for power adjustment completion (milliseconds) */
 #define POWER_ADJUST_TIMEOUT_MS 8000
 
+/** @brief After each power key press: how long to watch the real level for a change (ms) */
+#define POWER_STEP_WAIT_MS      3000
+
 // ============================================================================
 // SHUTDOWN PROCEDURE PARAMETERS
 // ============================================================================

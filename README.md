@@ -186,9 +186,11 @@ python tools/ota.py --host 192.168.68.84      # IP o estufa.local; --password si
 
 La primera carga (o si algo sale mal) se hace por USB: `pio run -t upload`. Conviene reservar una IP fija para la estufa en el router.
 
+**WiFi flojo junto a la estufa:** una subida de ~1,3 MB necesita un enlace estable; con poca señal se corta aunque el ping vaya bien. Con firmware ≥ 2.2, `ota.py` pasa solo al modo **por trozos** (`/api/ota/*`: trozos de 2 KB que se reintentan y reanudan, con verificación MD5 al final), o puedes forzarlo con `--chunked`.
+
 `python tools/stovemon.py` vigila el dispositivo y guarda en `logs/` (ignorada por git): `device.log` (log del firmware), `state.jsonl`, `diag.jsonl`, `alerts.log` (reinicios, sin comunicación con la estufa, alarmas, memoria baja…) y `status.txt` (resumen). El log del firmware se guarda en memoria RTC, así que **tras un cuelgue o reinicio sigue ahí el log del arranque anterior**.
 
-Endpoints de diagnóstico (solo lectura salvo indicación): `GET /api/diag` (memoria, pilas de tareas, WiFi, MQTT, contadores del enlace con la estufa, MD5 del firmware), `GET /api/log?since=N`, `GET /api/history` (6 h, 1 muestra/min), `POST /api/dump/start?space=ram|ee&from=0&to=255` + `GET /api/dump` (vuelca memoria de la estufa para mapearla), `POST /api/debug?on=1` (tramas crudas al log) y `POST /api/reboot`. No hay ningún endpoint que escriba direcciones arbitrarias en la estufa.
+Endpoints de diagnóstico (solo lectura salvo indicación): `GET /api/diag` (memoria, pilas de tareas, WiFi, MQTT, contadores del enlace con la estufa, MD5 del firmware), `GET /api/log?since=N`, `GET /api/history` (6 h, 1 muestra/min), `POST /api/dump/start?space=ram|ee&from=0&to=255` + `GET /api/dump` (vuelca memoria de la estufa para mapearla), `POST /api/debug?on=1` (tramas crudas al log) y `POST /api/reboot`. Para investigar cómo responde tu estufa hay `POST /api/debug/key?code=0x50&n=1&gap=600`, que solo acepta las teclas de potencia/temperatura (0x50, 0x54, 0x52, 0x58), nunca la de encendido/apagado, y se niega si la estufa está ocupada. No hay ningún endpoint que escriba direcciones arbitrarias.
 
 > **Seguridad**: sin contraseña de la web (`/setup`), cualquiera en tu WiFi puede usar estos endpoints y actualizar el firmware. Ponla si compartes la red con invitados; las herramientas la aceptan con `--password`.
 
@@ -328,7 +330,7 @@ Los valores 5, 7, 8, 9 y 10 vienen de otros proyectos con estufas Micronova; en 
 
 Encender se hace escribiendo `0x01` en la dirección de estado `0x21`.
 
-**Cómo se cambia la potencia (bucle cerrado):** la primera pulsación solo despierta el display. El firmware envía las pulsaciones, espera 4 s, **lee el nivel real** y corrige hasta 3 rondas; además aprende cuánto tiempo se queda despierto el display. Si pides potencia mientras la estufa está encendiéndose, la petición se guarda y se aplica al llegar a «Funcionando». El apagado también se verifica (la estufa debe pasar a «Limpieza final») y no se reintenta solo, porque la tecla es un interruptor y una segunda pulsación podría volver a encenderla.
+**Cómo se cambia la potencia (paso a paso):** el firmware envía **una sola pulsación**, vigila el nivel real hasta que cambia (máx. 3 s) y decide la siguiente a partir de lo que ha leído. No supone cómo se comportan las teclas (si la primera solo despierta el display, si el nivel da la vuelta al llegar al límite, repetición automática…); en una prueba con la estufa real, enviar varias pulsaciones seguidas dejaba la potencia en un valor impredecible. Si las teclas responden al revés, lo detecta y se corrige. Con la estufa apagada la potencia también se puede elegir: se guarda en memoria y se usa en cada encendido (y se prueba a aplicar al momento). Si pides potencia mientras se enciende, se guarda y se aplica al llegar a «Funcionando». El apagado también se verifica (la estufa debe pasar a «Limpieza final») y no se reintenta solo, porque la tecla es un interruptor y una segunda pulsación podría volver a encenderla.
 
 #### Mapear tu estufa
 
@@ -532,9 +534,11 @@ python tools/ota.py --host 192.168.68.84      # IP or estufa.local; --password i
 
 The first flash (or any recovery) is done over USB: `pio run -t upload`. Reserve a fixed IP for the stove in your router.
 
+**Weak WiFi next to the stove:** a ~1.3 MB upload needs a stable link; with a poor signal it breaks even if ping looks fine. With firmware ≥ 2.2, `ota.py` falls back to **chunked** mode on its own (`/api/ota/*`: 2 KB chunks that are retried and resumed, MD5 verified at the end), or you can force it with `--chunked`.
+
 `python tools/stovemon.py` watches the device and writes to `logs/` (git-ignored): `device.log` (firmware log), `state.jsonl`, `diag.jsonl`, `alerts.log` (reboots, no communication with the stove, alarms, low memory…) and `status.txt` (summary). The firmware log is kept in RTC memory, so **after a hang or reboot the log of the previous boot is still there**.
 
-Diagnostic endpoints (read-only unless noted): `GET /api/diag` (memory, task stacks, WiFi, MQTT, stove-link counters, firmware MD5), `GET /api/log?since=N`, `GET /api/history` (6 h, 1 sample/min), `POST /api/dump/start?space=ram|ee&from=0&to=255` + `GET /api/dump` (reads stove memory to map it), `POST /api/debug?on=1` (raw frames into the log) and `POST /api/reboot`. There is no endpoint that writes arbitrary addresses to the stove.
+Diagnostic endpoints (read-only unless noted): `GET /api/diag` (memory, task stacks, WiFi, MQTT, stove-link counters, firmware MD5), `GET /api/log?since=N`, `GET /api/history` (6 h, 1 sample/min), `POST /api/dump/start?space=ram|ee&from=0&to=255` + `GET /api/dump` (reads stove memory to map it), `POST /api/debug?on=1` (raw frames into the log) and `POST /api/reboot`. To study how your stove reacts there is `POST /api/debug/key?code=0x50&n=1&gap=600`, which only accepts the power/temperature keys (0x50, 0x54, 0x52, 0x58), never ON/OFF, and refuses while the stove is busy. There is no endpoint that writes arbitrary addresses.
 
 > **Security**: without a web password (`/setup`), anyone on your WiFi can use these endpoints and update the firmware. Set one if guests share the network; the tools accept it with `--password`.
 
@@ -674,7 +678,7 @@ Values 5, 7, 8, 9 and 10 come from other projects using Micronova stoves; they m
 
 The stove is started by writing `0x01` to the state address `0x21`.
 
-**How power changes work (closed loop):** the first key press only wakes the display. The firmware sends the presses, waits 4 s, **reads the real level back** and corrects for up to 3 rounds; it also learns how long the display stays awake. A power request made while the stove is igniting is kept and applied once it reaches "Working". Shutdown is verified too (the stove must enter "Final cleaning") and is never retried automatically, because the key is a toggle and a second press could switch the stove back on.
+**How power changes work (step by step):** the firmware sends **a single key press**, watches the real level until it changes (up to 3 s) and decides the next press from what it read. It does not assume how the keys behave (whether the first press only wakes the display, whether the level wraps around at the limits, auto-repeat…); in a test with the real stove, sending several presses in a row left the power at an unpredictable value. If the keys respond the other way round it detects it and corrects itself. The power can also be chosen while the stove is off: it is stored in memory and used at every start (and it tries to apply it right away). A power request made while the stove is igniting is kept and applied once it reaches "Working". Shutdown is verified too (the stove must enter "Final cleaning") and is never retried automatically, because the key is a toggle and a second press could switch the stove back on.
 
 #### Mapping your stove
 

@@ -32,6 +32,19 @@ private:
   bool _otaRefused = false;
   uint32_t _otaBytes = 0;
 
+  // Chunked, resumable firmware update (for weak WiFi): see /api/ota/*
+  bool _chunkActive = false;
+  uint32_t _chunkSize = 0;      ///< total firmware size announced by begin
+  uint32_t _chunkOffset = 0;    ///< bytes already written to flash
+  uint32_t _chunkLastMs = 0;
+  bool _chunkBadOffset = false;
+  void chunkAbort(const char* why);
+  void handleChunkBegin();
+  void handleChunkStatus();
+  void handleChunkDone();
+  void handleChunkUpload();
+  void handleChunkFinish();
+
   bool authorized();
   void sendJson(int code, const String& body);
   void sendDashboard();

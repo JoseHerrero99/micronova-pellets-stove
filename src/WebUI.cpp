@@ -116,6 +116,23 @@ void WebUI::begin() {
     if (!authorized()) return;
     sendJson(200, DumpJob::json());
   });
+  // Research aid: send N presses of a remote key (power/temperature keys only, never ON/OFF)
+  // to learn how a given stove reacts. Read the effect with /api/dump?from=0xB9.
+  _srv.on("/api/debug/key", HTTP_POST, [this]() {
+    if (!authorized()) return;
+    long code = strtol(_srv.arg("code").c_str(), nullptr, 0);
+    long n = _srv.hasArg("n") ? strtol(_srv.arg("n").c_str(), nullptr, 10) : 1;
+    long gap = _srv.hasArg("gap") ? strtol(_srv.arg("gap").c_str(), nullptr, 10) : 600;
+    bool allowed = code == COMMAND_POWER_UP || code == COMMAND_POWER_DOWN || code == 0x52 || code == 0x58;
+    if (!allowed || n < 1 || n > 8 || gap < 100 || gap > 1500) { sendJson(400, "{\"ok\":false,\"error\":\"args\"}"); return; }
+    if (gController.isBusy()) { sendJson(409, "{\"ok\":false,\"error\":\"busy\"}"); return; }
+    for (long i = 0; i < n; i++) {
+      gComm.writeRAM(RAM_ADDR_COMMAND, (uint8_t)code);
+      if (i + 1 < n) delay(gap);
+    }
+    logf("[debug] tecla 0x%02lX x%ld (cada %ld ms)", code, n, gap);
+    sendJson(200, "{\"ok\":true}");
+  });
   _srv.on("/api/reboot", HTTP_POST, [this]() {
     if (!authorized()) return;
     if (gController.isBusy()) { sendJson(409, "{\"ok\":false,\"error\":\"busy\"}"); return; }
@@ -134,6 +151,12 @@ void WebUI::begin() {
   _srv.on("/setup", HTTP_POST, [this]() { handleSetupSave(); });
   _srv.on("/update", HTTP_GET, [this]() { handleUpdatePage(); });
   _srv.on("/update", HTTP_POST, [this]() { handleUpdateDone(); }, [this]() { handleUpdateUpload(); });
+
+  // Chunked, resumable update: begin -> many small chunks (each retried independently) -> finish
+  _srv.on("/api/ota/status", HTTP_GET, [this]() { handleChunkStatus(); });
+  _srv.on("/api/ota/begin", HTTP_POST, [this]() { handleChunkBegin(); });
+  _srv.on("/api/ota/chunk", HTTP_POST, [this]() { handleChunkDone(); }, [this]() { handleChunkUpload(); });
+  _srv.on("/api/ota/finish", HTTP_POST, [this]() { handleChunkFinish(); });
 
   _srv.onNotFound([this]() {
     if (gWiFiMgr.inSetupAp() && WiFi.status() != WL_CONNECTED) {
@@ -162,7 +185,107 @@ void WebUI::loop() {
   }
   if (_dnsRunning) _dns.processNextRequest();
 
+  // A chunked update that went quiet must not keep MQTT paused and flash half-written forever
+  if (_chunkActive && millis() - _chunkLastMs > 180000UL) chunkAbort("sin datos durante 3 min");
+
   if (_restartAtMs && (int32_t)(millis() - _restartAtMs) >= 0) ESP.restart();
+}
+
+// ---------------------------------------------------------------------------
+// Chunked firmware update
+// ---------------------------------------------------------------------------
+
+void WebUI::chunkAbort(const char* why) {
+  if (_chunkActive) {
+    Update.abort();
+    logf("[OTA] por trozos cancelada: %s", why);
+  }
+  _chunkActive = false;
+  _chunkOffset = 0;
+  gMqtt.setPaused(false);
+}
+
+void WebUI::handleChunkStatus() {
+  if (!authorized()) return;
+  String b = String("{\"active\":") + (_chunkActive ? "true" : "false") + ",\"offset\":" + _chunkOffset +
+             ",\"size\":" + _chunkSize + ",\"busy\":" + (gController.isBusy() ? "true" : "false") + "}";
+  sendJson(200, b);
+}
+
+void WebUI::handleChunkBegin() {
+  if (!authorized()) return;
+  uint32_t size = strtoul(_srv.arg("size").c_str(), nullptr, 10);
+  String md5 = _srv.arg("md5");
+  if (size < 100000 || size > 1900000 || md5.length() != 32) { sendJson(400, "{\"ok\":false,\"error\":\"args\"}"); return; }
+  if (gController.isBusy()) { sendJson(409, "{\"ok\":false,\"error\":\"busy\"}"); return; }
+  if (_chunkActive) chunkAbort("nueva actualizacion");
+  if (!Update.begin(size)) {
+    logf("[OTA] begin fallo: %s", Update.errorString());
+    sendJson(500, "{\"ok\":false,\"error\":\"begin\"}");
+    return;
+  }
+  Update.setMD5(md5.c_str());
+  _chunkActive = true;
+  _chunkSize = size;
+  _chunkOffset = 0;
+  _chunkLastMs = millis();
+  gMqtt.setPaused(true);
+  logf("[OTA] por trozos: %u bytes", (unsigned)size);
+  sendJson(200, "{\"ok\":true,\"offset\":0}");
+}
+
+void WebUI::handleChunkUpload() {
+  const String& pw = gSettings.get().webPass;
+  bool open = pw.length() == 0 || (gWiFiMgr.inSetupAp() && WiFi.status() != WL_CONNECTED);
+  if (!open && !_srv.authenticate("admin", pw.c_str())) return;
+  HTTPUpload& up = _srv.upload();
+  switch (up.status) {
+    case UPLOAD_FILE_START:
+      // Only accept data that continues exactly where the flash write pointer is
+      _chunkBadOffset = !_chunkActive || strtoul(_srv.arg("offset").c_str(), nullptr, 10) != _chunkOffset;
+      break;
+    case UPLOAD_FILE_WRITE:
+      if (_chunkBadOffset || !_chunkActive) break;
+      if (Update.write(up.buf, up.currentSize) != up.currentSize) {
+        logf("[OTA] write fallo: %s", Update.errorString());
+        chunkAbort("error de escritura");
+        break;
+      }
+      _chunkOffset += up.currentSize;
+      _chunkLastMs = millis();
+      gMqtt.setPaused(true);  // renews the pause window
+      vTaskDelay(1);
+      break;
+    default:
+      break;
+  }
+}
+
+void WebUI::handleChunkDone() {
+  if (!authorized()) return;
+  String b = String("{\"ok\":") + (_chunkBadOffset ? "false" : "true") + ",\"active\":" + (_chunkActive ? "true" : "false") +
+             ",\"offset\":" + _chunkOffset + "}";
+  sendJson(_chunkBadOffset || !_chunkActive ? 409 : 200, b);
+  if (_chunkOffset / 131072 != (_chunkOffset - 1) / 131072 && _chunkOffset > 0) logf("[OTA] %u KB", (unsigned)(_chunkOffset / 1024));
+}
+
+void WebUI::handleChunkFinish() {
+  if (!authorized()) return;
+  if (!_chunkActive || _chunkOffset != _chunkSize) {
+    sendJson(409, String("{\"ok\":false,\"error\":\"incomplete\",\"offset\":") + _chunkOffset + "}");
+    return;
+  }
+  bool ok = Update.end(true);  // verifies the MD5 given at begin
+  _chunkActive = false;
+  if (!ok) {
+    logf("[OTA] end fallo: %s", Update.errorString());
+    gMqtt.setPaused(false);
+    sendJson(500, String("{\"ok\":false,\"error\":\"") + Update.errorString() + "\"}");
+    return;
+  }
+  logf("[OTA] por trozos OK, %u bytes", (unsigned)_chunkSize);
+  sendJson(200, "{\"ok\":true}");
+  scheduleRestart(1500);
 }
 
 bool WebUI::authorized() {
