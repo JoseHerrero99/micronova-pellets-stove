@@ -9,11 +9,17 @@
 
 namespace {
 
+struct EventRec {
+  uint32_t id;
+  uint32_t ts;
+  char level[8];
+  char msg[100];
+};
+
+const size_t EVENT_RING = 16;
 portMUX_TYPE gEventMux = portMUX_INITIALIZER_UNLOCKED;
 uint32_t gEventId = 0;
-char gEventLevel[8] = "";
-char gEventMsg[112] = "";
-uint32_t gEventTs = 0;
+EventRec gRing[EVENT_RING];
 
 time_t nowEpoch() {
   time_t t = time(nullptr);
@@ -42,36 +48,59 @@ const char* stateName(StoveRunState s) {
 }
 
 void pushEvent(const char* level, const char* text) {
+  uint32_t ts = (uint32_t)nowEpoch();
   portENTER_CRITICAL(&gEventMux);
   gEventId++;
-  strlcpy(gEventLevel, level, sizeof(gEventLevel));
-  strlcpy(gEventMsg, text, sizeof(gEventMsg));
-  gEventTs = (uint32_t)nowEpoch();
+  EventRec& r = gRing[gEventId % EVENT_RING];
+  r.id = gEventId;
+  r.ts = ts;
+  strlcpy(r.level, level, sizeof(r.level));
+  strlcpy(r.msg, text, sizeof(r.msg));
   portEXIT_CRITICAL(&gEventMux);
   logf("[EVENT/%s] %s", level, text);
 }
 
 uint32_t eventId() { return gEventId; }
 
+static void fillRec(JsonObject o, const EventRec& r) {
+  o["id"] = r.id;
+  o["level"] = String(r.level);
+  o["msg"] = String(r.msg);
+  o["ts"] = r.ts;
+}
+
 static void fillEvent(JsonObject o) {
-  char level[sizeof(gEventLevel)];
-  char msg[sizeof(gEventMsg)];
-  uint32_t id, ts;
+  EventRec r;
   portENTER_CRITICAL(&gEventMux);
-  id = gEventId;
-  ts = gEventTs;
-  memcpy(level, gEventLevel, sizeof(level));
-  memcpy(msg, gEventMsg, sizeof(msg));
+  if (gEventId) r = gRing[gEventId % EVENT_RING];
+  else { r.id = 0; r.ts = 0; r.level[0] = 0; r.msg[0] = 0; }
   portEXIT_CRITICAL(&gEventMux);
-  o["id"] = id;
-  o["level"] = String(level);
-  o["msg"] = String(msg);
-  o["ts"] = ts;
+  fillRec(o, r);
 }
 
 String lastEventJson() {
   JsonDocument doc;
   fillEvent(doc.to<JsonObject>());
+  String out;
+  serializeJson(doc, out);
+  return out;
+}
+
+String eventsJson(size_t maxItems) {
+  if (maxItems > EVENT_RING) maxItems = EVENT_RING;
+  JsonDocument doc;
+  JsonArray arr = doc.to<JsonArray>();
+  EventRec copy[EVENT_RING];
+  uint32_t id;
+  portENTER_CRITICAL(&gEventMux);
+  id = gEventId;
+  memcpy(copy, gRing, sizeof(copy));
+  portEXIT_CRITICAL(&gEventMux);
+  for (size_t k = 0; k < maxItems && k < id; k++) {
+    const EventRec& r = copy[(id - k) % EVENT_RING];
+    if (r.id != id - k) break;  // overwritten
+    fillRec(arr.add<JsonObject>(), r);
+  }
   String out;
   serializeJson(doc, out);
   return out;
@@ -92,6 +121,7 @@ String stateJson(bool stableOnly) {
   doc["alarm"] = stoveIsAlarm(s.state);
   doc["display"] = gController.displayText();
   doc["desiredPower"] = gController.desiredPower();
+  doc["target"] = gController.targetTemp();
   doc["comm"] = s.commOk;
   doc["on"] = gController.isOn();
   doc["power"] = s.powerLevel;
@@ -109,6 +139,9 @@ String stateJson(bool stableOnly) {
     doc["rssi"] = WiFi.RSSI();
     doc["clock"] = (uint32_t)nowEpoch();
     doc["heap"] = ESP.getFreeHeap();
+    doc["fan"] = gController.fanRpm();
+    doc["onHours"] = serialized(String(gController.onHours(), 1));
+    doc["starts"] = gController.starts();
   }
 
   String out;
@@ -214,6 +247,7 @@ String scheduleJson() {
     o["hour"] = e.hour;
     o["minute"] = e.minute;
     o["power"] = e.targetPower;
+    o["duration"] = e.duration;
   }
   String out;
   serializeJson(doc, out);

@@ -86,6 +86,10 @@ void WebUI::begin() {
     if (!authorized()) return;
     sendJson(200, History::json());
   });
+  _srv.on("/api/events", HTTP_GET, [this]() {
+    if (!authorized()) return;
+    sendJson(200, Telemetry::eventsJson(16));
+  });
   _srv.on("/api/log", HTTP_GET, [this]() {
     if (!authorized()) return;
     uint32_t next = 0;
@@ -141,7 +145,7 @@ void WebUI::begin() {
     scheduleRestart(500);
   });
 
-  static const char* const cmds[] = {"power", "level", "timer", "sched/enable", "sched/entry"};
+  static const char* const cmds[] = {"power", "level", "timer", "target", "sched/enable", "sched/entry"};
   for (const char* name : cmds) {
     String n(name);
     _srv.on(String("/api/set/") + n, HTTP_POST, [this, n]() { handleCommand(n); });

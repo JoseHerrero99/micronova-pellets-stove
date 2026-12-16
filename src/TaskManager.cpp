@@ -81,7 +81,11 @@ void taskComm(void* param) {
                     
                 case Command::SCHED_APPLY:
                     gScheduler.updateEntry(cmd.schedIndex, cmd.schedActive, cmd.schedDay,
-                                          cmd.schedHour, cmd.schedMinute, cmd.schedPower);
+                                          cmd.schedHour, cmd.schedMinute, cmd.schedPower, cmd.schedDuration);
+                    break;
+
+                case Command::SET_TARGET:
+                    gController.setTargetTemp(cmd.targetRaw);
                     break;
 
                 case Command::SCHED_ENABLE:
@@ -116,9 +120,13 @@ static void evaluateMinute(time_t when) {
     localtime_r(&when, &info);
     uint8_t day = (info.tm_wday == 0) ? 7 : (uint8_t)info.tm_wday;
     gScheduler.evaluate(day, info.tm_hour, info.tm_min, gController.isOn(),
-        [](uint8_t targetPower) {
-            if (gController.isOn()) cmdSetPower(targetPower);
-            else cmdStart(targetPower);
+        [](uint8_t targetPower, uint16_t durationMin) {
+            if (gController.isOn()) {
+                cmdSetPower(targetPower);
+                if (durationMin) cmdSetTimer(durationMin);
+            } else {
+                cmdStart(targetPower, durationMin);
+            }
             Telemetry::pushEvent("info", "Programación semanal: encendiendo");
         }
     );

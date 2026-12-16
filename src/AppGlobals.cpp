@@ -54,7 +54,7 @@ bool cmdSchedEnable(bool enabled) {
     return sendCommand(c);
 }
 
-bool cmdSchedApply(size_t idx, bool active, uint8_t day, uint8_t hour, uint8_t minute, uint8_t power) {
+bool cmdSchedApply(size_t idx, bool active, uint8_t day, uint8_t hour, uint8_t minute, uint8_t power, uint16_t duration) {
     Command c;
     c.type = Command::SCHED_APPLY;
     c.schedIndex = idx;
@@ -63,5 +63,11 @@ bool cmdSchedApply(size_t idx, bool active, uint8_t day, uint8_t hour, uint8_t m
     c.schedHour = hour;
     c.schedMinute = minute;
     c.schedPower = power;
+    c.schedDuration = duration;
+    return sendCommand(c);
+}
+
+bool cmdSetTarget(uint8_t degrees) {
+    Command c; c.type = Command::SET_TARGET; c.targetRaw = degrees;
     return sendCommand(c);
 }

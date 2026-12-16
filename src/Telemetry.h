@@ -25,6 +25,9 @@ uint32_t eventId();
 /** @brief Last event as JSON ({"id":..,"level":..,"msg":..,"ts":..}) */
 String lastEventJson();
 
+/** @brief Up to maxItems most recent events, newest first, as a JSON array */
+String eventsJson(size_t maxItems = 12);
+
 /**
  * @brief Full device state as JSON
  * @param stableOnly when true, omit fast-changing fields (uptime, rssi, clock)

@@ -50,6 +50,7 @@ struct ScheduleEntry {
   uint8_t hour;         ///< Hour of day (0-23)
   uint8_t minute;       ///< Minute of hour (0-59)
   uint8_t targetPower;  ///< Target power level (1-5)
+  uint16_t duration;    ///< Auto-off after this many minutes (0 = keep running)
 };
 
 // ============================================================================
@@ -90,12 +91,13 @@ public:
    * @param hour Hour of day (0-23)
    * @param minute Minute of hour (0-59)
    * @param power Target power level (1-5)
+   * @param duration Auto-off after this many minutes (0 = no auto-off)
    * @return true if update successful, false if index out of range
    * 
    * Thread-safe method to modify a schedule entry.
    */
   bool updateEntry(int idx, bool active, uint8_t day, uint8_t hour, 
-                   uint8_t minute, uint8_t power);
+                   uint8_t minute, uint8_t power, uint16_t duration = 0);
   
   /**
    * @brief Retrieve a schedule entry
@@ -144,7 +146,7 @@ public:
    * Thread-safe operation.
    */
   void evaluate(uint8_t day, uint8_t hour, uint8_t minute, bool stoveOn, 
-                void(*startAndPower)(uint8_t));
+                void(*startAndPower)(uint8_t power, uint16_t durationMin));
   
   // ========================================================================
   // Reporting

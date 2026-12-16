@@ -41,6 +41,25 @@ void tick() {
   if (gCount < HISTORY_SIZE) gCount++;
 }
 
+String compactJson() {
+  const size_t STEP = 5;  // samples per bucket (1 sample per minute)
+  size_t buckets = gCount / STEP;
+  if (buckets > 72) buckets = 72;
+  String t, on;
+  t.reserve(buckets * 5 + 4);
+  on.reserve(buckets + 2);
+  for (size_t b = 0; b < buckets; b++) {
+    // oldest bucket first; each bucket takes its newest sample
+    size_t back = (buckets - 1 - b) * STEP;  // how many samples before the newest
+    size_t idx = (gHead + HISTORY_SIZE - 1 - back) % HISTORY_SIZE;
+    const Sample& smp = gSamples[idx];
+    if (b) t += ',';
+    t += smp.temp10;
+    on += (smp.flags & 2) ? '1' : '0';
+  }
+  return String("{\"step\":300,\"t\":[") + t + "],\"on\":\"" + on + "\"}";
+}
+
 String json() {
   uint32_t nowSec = millis() / 1000;
   String out;

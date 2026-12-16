@@ -23,7 +23,7 @@
 // ============================================================================
 
 /** @brief Firmware version shown in the UI and MQTT state */
-#define FW_VERSION "2.2.1"
+#define FW_VERSION "2.3.0"
 
 /** @brief Default POSIX timezone string (Europe/Madrid) used by the scheduler */
 #define DEFAULT_TIMEZONE "CET-1CEST,M3.5.0,M10.5.0/3"
@@ -192,9 +192,22 @@
  */
 #define COMMAND_SHUTDOWN_STEP   0x5A
 
-// Temperature adjustment commands (available but not used in this implementation)
-// #define COMMAND_TEMP_PLUS    0x52  ///< Increase set temperature
-// #define COMMAND_TEMP_MINUS   0x58  ///< Decrease set temperature
+/** @brief Temperature up key: raises the thermostat setpoint by 1 C once the menu is open */
+#define COMMAND_TEMP_UP         0x52
+
+/** @brief Temperature down key: lowers the thermostat setpoint by 1 C once the menu is open */
+#define COMMAND_TEMP_DOWN       0x58
+
+/** @brief EEPROM address of the thermostat setpoint, in whole degrees C. Measured on the real stove:
+ *  it wraps from 40 to 7, and the EEPROM is only updated ~9 s after the last key (menu closing). */
+#define EEPROM_ADDR_TARGET_TEMP 0x7D
+
+/** @brief RAM addresses of extra sensors (values from other Micronova projects, confirmed to change on this stove) */
+#define RAM_ADDR_FAN_SPEED      0x37   ///< flue fan, value * 10 = rpm
+
+/** @brief Range of the thermostat setpoint (degrees C), as enforced by the stove's own menu */
+#define TARGET_TEMP_MIN_C       7
+#define TARGET_TEMP_MAX_C       40
 
 /** @brief Value written to RAM_ADDR_STATE to start the stove */
 #define STOVE_STATE_TURN_ON     0x01

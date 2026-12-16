@@ -36,7 +36,7 @@
  */
 struct Command {
   /** @brief Command type enumeration */
-  enum Type { START, SHUTDOWN, SET_POWER, SET_TIMER, SCHED_APPLY, SCHED_ENABLE } type = START;
+  enum Type { START, SHUTDOWN, SET_POWER, SET_TIMER, SCHED_APPLY, SCHED_ENABLE, SET_TARGET } type = START;
   
   uint8_t power = 0;        ///< Power level (1-5) for SET_POWER command
   uint32_t minutes = 0;     ///< Timer duration in minutes for SET_TIMER command
@@ -46,6 +46,8 @@ struct Command {
   uint8_t schedHour = 0;    ///< Hour (0-23) for SCHED_APPLY command
   uint8_t schedMinute = 0;  ///< Minute (0-59) for SCHED_APPLY command
   uint8_t schedPower = 1;   ///< Target power level for SCHED_APPLY command
+  uint16_t schedDuration = 0; ///< Auto-off minutes for SCHED_APPLY command (0 = none)
+  uint8_t targetRaw = 0;    ///< Thermostat target in whole degrees C for SET_TARGET
 };
 
 // ============================================================================
@@ -92,4 +94,5 @@ bool cmdShutdown();
 bool cmdSetPower(uint8_t level);
 bool cmdSetTimer(uint32_t minutes);
 bool cmdSchedEnable(bool enabled);
-bool cmdSchedApply(size_t idx, bool active, uint8_t day, uint8_t hour, uint8_t minute, uint8_t power);
+bool cmdSchedApply(size_t idx, bool active, uint8_t day, uint8_t hour, uint8_t minute, uint8_t power, uint16_t duration = 0);
+bool cmdSetTarget(uint8_t degrees);

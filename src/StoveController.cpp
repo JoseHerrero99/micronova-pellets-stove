@@ -25,9 +25,94 @@ void StoveController::begin(IStoveComm* comm){
   if (p.begin("stove", true)){
     uint8_t d = p.getUChar("pwr", 0);
     if (d >= 1 && d <= 5) _desiredPower = d;
+    _onSeconds = p.getUInt("onSec", 0);
+    _starts = p.getUInt("starts", 0);
     p.end();
   }
   logInfo("StoveController ready.");
+}
+
+void StoveController::saveStats(){
+  Preferences p;
+  if (p.begin("stove", false)){
+    p.putUInt("onSec", _onSeconds);
+    p.putUInt("starts", _starts);
+    p.end();
+  }
+  _statsDirty = false;
+  _lastStatsSaveMs = millis();
+}
+
+// Accumulates the time the stove is on (called once per poll) and persists it every 10 minutes
+void StoveController::tickStats(){
+  uint32_t now = millis();
+  if (_lastStatsTickMs && _isOn) _onMs += now - _lastStatsTickMs;
+  _lastStatsTickMs = now;
+  if (_onMs >= 1000){
+    _onSeconds += _onMs / 1000;
+    _onMs %= 1000;
+    _statsDirty = true;
+  }
+  if (_statsDirty && now - _lastStatsSaveMs > 600000UL) saveStats();
+}
+
+void StoveController::waitMenuClosed(){
+  // The "SET ..." menu text scrolls for ~9 s after the last key; a new key before that would act inside it
+  while (_lastPowerKeyMs && millis() - _lastPowerKeyMs < 10500UL) vTaskDelay(pdMS_TO_TICKS(250));
+}
+
+bool StoveController::readTargetRaw(uint8_t& raw){
+  uint8_t v;
+  if (!_comm || !_comm->readEEPROM(EEPROM_ADDR_TARGET_TEMP, v)) return false;
+  if (v < TARGET_TEMP_MIN_C || v > TARGET_TEMP_MAX_C) return false;  // not a plausible setpoint
+  _targetRaw = v;
+  raw = v;
+  return true;
+}
+
+bool StoveController::setTargetTemp(uint8_t raw){
+  if (!_comm || _shutdownInProgress) return false;
+  if (raw < TARGET_TEMP_MIN_C) raw = TARGET_TEMP_MIN_C;
+  if (raw > TARGET_TEMP_MAX_C) raw = TARGET_TEMP_MAX_C;
+  const int span = TARGET_TEMP_MAX_C - TARGET_TEMP_MIN_C + 1;  // the stove's menu wraps around at both ends
+
+  _powerAdjustInProgress = true;  // keeps the poll task and OTA away while keys are being sent
+  waitMenuClosed();
+  uint8_t cur;
+  bool ok = readTargetRaw(cur);
+  if (!ok) emit("warn", "No se pudo leer la temperatura objetivo de la estufa");
+
+  for (int round = 0; ok && round < 3 && cur != raw; round++){
+    int up = ((int)raw - (int)cur + span) % span;
+    int down = span - up;
+    bool goUp = up <= down;
+    uint8_t key = goUp ? COMMAND_TEMP_UP : COMMAND_TEMP_DOWN;
+    int presses = (goUp ? up : down) + 1;  // the first press only opens the menu
+    logf("Objetivo %u -> %u C (ronda %d, %d pulsaciones)", cur, raw, round + 1, presses);
+    for (int i = 0; i < presses; i++){
+      _comm->writeRAM(RAM_ADDR_COMMAND, key);
+      _lastPowerKeyMs = millis();
+      vTaskDelay(pdMS_TO_TICKS(POWER_PRESS_GAP_MS));
+    }
+    // The stove only commits the new setpoint to its EEPROM when the menu closes
+    waitMenuClosed();
+    vTaskDelay(pdMS_TO_TICKS(500));
+    uint8_t after;
+    if (!readTargetRaw(after)){ ok = false; break; }
+    cur = after;
+  }
+  _powerAdjustInProgress = false;
+
+  if (ok && cur == raw){
+    char msg[64];
+    snprintf(msg, sizeof(msg), "Temperatura objetivo: %u °C", raw);
+    emit("info", msg);
+    return true;
+  }
+  char msg[96];
+  snprintf(msg, sizeof(msg), "No se pudo fijar la temperatura objetivo a %u °C", raw);
+  emit("warn", msg);
+  return false;
 }
 
 void StoveController::saveDesiredPower(uint8_t level){
@@ -88,14 +173,14 @@ void StoveController::noteComm(bool ok){
     _commFails = 0;
     if (!_commOk){
       _commOk = true;
-      emit("info", "ComunicaciÃ³n con la estufa restablecida");
+      emit("info", "Comunicación con la estufa restablecida");
     }
     return;
   }
   if (_commFails < 255) _commFails++;
   if (_commOk && _commFails >= STOVE_COMM_FAIL_THRESHOLD){
     _commOk = false;
-    emit("error", "Sin comunicaciÃ³n con la estufa: revisa el cable y el circuito");
+    emit("error", "Sin comunicación con la estufa: revisa el cable y el circuito");
   }
 }
 
@@ -112,6 +197,7 @@ void StoveController::applyRawState(uint8_t raw){
   bool changed;
 
   xSemaphoreTake(_stateMutex, portMAX_DELAY);
+  bool wasOff = _haveState && _currentState == STOVE_OFF;
   changed = !_haveState || ns != _currentState || raw != _rawState;
   _haveState = true;
   _rawState = raw;
@@ -119,6 +205,7 @@ void StoveController::applyRawState(uint8_t raw){
     _currentState = ns;
     _lastStateChangeMillis = millis();
     if (ns == STOVE_OFF){
+      if (_isOn && _statsDirty) saveStats();  // the stove just finished: keep the hours
       _isOn = false;
       _onStartMillis = 0;
       _autoShutdownEnabled = false;
@@ -126,6 +213,7 @@ void StoveController::applyRawState(uint8_t raw){
       _autoShutdownDeadlineMs = 0;
     } else if (!_isOn){
       _isOn = true;
+      if (wasOff){ _starts++; _statsDirty = true; }  // a real start, not just noticing a running stove after a reboot
       // If we only noticed the stove once it was already running normally we cannot know how
       // long it has been on: assume the minimum already elapsed instead of blocking shutdown.
       bool ignited = (ns == STOVE_WORKING || ns == STOVE_BRAZIER_CLEAN || ns == STOVE_STANDBY);
@@ -170,6 +258,12 @@ void StoveController::poll(){
   readPower(p);
   updateAmbientTemp();
 
+  // Fan (every poll), thermostat setpoint (every third poll)
+  uint8_t v;
+  if (_comm->readRAM(RAM_ADDR_FAN_SPEED, v)) _fanRpm = (uint16_t)v * 10;
+  if (_pollCount++ % 3 == 0){ uint8_t t; readTargetRaw(t); }
+  tickStats();
+
   // The stove's own display text: refreshed when the state changes and once a minute
   if (_displayForRaw != _rawState || millis() - _lastDisplayMs > 60000UL) refreshDisplay();
 
@@ -180,8 +274,8 @@ void StoveController::poll(){
       _alarmAnnouncedRaw = snap.rawStateValue;
       char msg[112];
       String d = displayText();
-      if (d.length()) snprintf(msg, sizeof(msg), "ALARMA: %s (cÃ³digo %u)", d.c_str(), (unsigned)snap.rawStateValue);
-      else snprintf(msg, sizeof(msg), "ALARMA de la estufa (cÃ³digo %u)", (unsigned)snap.rawStateValue);
+      if (d.length()) snprintf(msg, sizeof(msg), "ALARMA: %s (código %u)", d.c_str(), (unsigned)snap.rawStateValue);
+      else snprintf(msg, sizeof(msg), "ALARMA de la estufa (código %u)", (unsigned)snap.rawStateValue);
       emit("error", msg);
     }
   } else {
@@ -197,12 +291,13 @@ void StoveController::poll(){
 bool StoveController::startStove(){
   if (!_comm) return false;
   _startInProgress = true;
+  waitMenuClosed();  // a start issued while a SET menu is still open could be interpreted inside it
   bool ok = false;
 
   if (refreshState()){
     StoveRunState st = getStatusSnapshot().state;
     if (st == STOVE_FINAL_CLEAN){
-      emit("warn", "La estufa estÃ¡ terminando de apagarse: espera a que acabe para encenderla");
+      emit("warn", "La estufa está terminando de apagarse: espera a que acabe para encenderla");
       _startInProgress = false;
       return false;
     }
@@ -311,7 +406,7 @@ PowerResult StoveController::setPowerLevel(uint8_t level){
       (st == STOVE_OFF && recentStart)){
     _pendingPower = level;
     _pendingSince = millis();
-    logf("Potencia %u aplazada hasta que la estufa estÃ© funcionando.", level);
+    logf("Potencia %u aplazada hasta que la estufa esté funcionando.", level);
     return PowerResult::Deferred;
   }
   if (st == STOVE_OFF){

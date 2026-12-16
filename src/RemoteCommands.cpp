@@ -61,6 +61,16 @@ RemoteResult handleRemoteCommand(const String& name, const String& payload) {
     return fromQueue(cmdSetTimer((uint32_t)m));
   }
 
+  if (name == "target") {
+    // Thermostat setpoint in whole degrees (7 - 40)
+    String s = payload;
+    s.trim();
+    if (s.length() == 0 || !isDigit(s[0])) return RemoteResult::Invalid;
+    float t = s.toFloat();
+    if (t < TARGET_TEMP_MIN_C || t > TARGET_TEMP_MAX_C) return RemoteResult::Invalid;
+    return fromQueue(cmdSetTarget((uint8_t)lroundf(t)));
+  }
+
   if (name == "sched/enable") {
     bool en;
     if (!parseBool(payload, en)) return RemoteResult::Invalid;
@@ -75,12 +85,14 @@ RemoteResult handleRemoteCommand(const String& name, const String& payload) {
     int hour = d["hour"] | -1;
     int minute = d["minute"] | -1;
     int power = d["power"] | 0;
+    int duration = d["duration"] | 0;
     if (i < 0 || i >= (int)MAX_SCHEDULE_ENTRIES || day < 1 || day > 7 ||
-        hour < 0 || hour > 23 || minute < 0 || minute > 59 || power < 1 || power > 5) {
+        hour < 0 || hour > 23 || minute < 0 || minute > 59 || power < 1 || power > 5 ||
+        duration < 0 || duration > AUTO_SHUTDOWN_MAX_MIN) {
       return RemoteResult::Invalid;
     }
     bool active = d["active"] | false;
-    return fromQueue(cmdSchedApply(i, active, day, hour, minute, power));
+    return fromQueue(cmdSchedApply(i, active, day, hour, minute, power, (uint16_t)duration));
   }
 
   return RemoteResult::Invalid;

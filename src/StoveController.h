@@ -156,6 +156,25 @@ public:
   String displayText();
 
   /**
+   * @brief Set the thermostat setpoint, whether the stove is on or off
+   * @param degrees whole degrees C (e.g. 21), clamped to TARGET_TEMP_MIN_C..MAX
+   * @return true when the stove confirms the new value (read back from its EEPROM)
+   *
+   * Same menu behaviour as the power keys: the first press opens "SET TEMPERATURA", every further
+   * press moves the setpoint by 1 C (wrapping 40 -> 7), so it sends |difference| + 1 presses, waits
+   * for the menu to close (the EEPROM is only updated then) and verifies.
+   */
+  bool setTargetTemp(uint8_t degrees);
+
+  /** @brief Thermostat setpoint in degrees C (0 = not read yet) */
+  uint8_t targetTemp() const { return _targetRaw; }
+  uint16_t fanRpm() const { return _fanRpm; }
+
+  /** @brief Lifetime statistics (persisted): hours with the stove on and number of starts */
+  float onHours() const { return (_onSeconds + _onMs / 1000UL) / 3600.0f; }
+  uint32_t starts() const { return _starts; }
+
+  /**
    * @brief Get a power request that was deferred until the stove is working
    * @return level to apply now, or 0 if none (poll task calls this and queues it)
    */
@@ -239,6 +258,19 @@ private:
   volatile bool _shutdownInProgress;
   volatile bool _startInProgress;
   
+  // Sensors beyond the room temperature
+  uint8_t _targetRaw = 0;
+  uint16_t _fanRpm = 0;
+  uint8_t _pollCount = 0;
+
+  // Lifetime statistics
+  uint32_t _onSeconds = 0;
+  uint32_t _onMs = 0;
+  uint32_t _starts = 0;
+  uint32_t _lastStatsTickMs = 0;
+  uint32_t _lastStatsSaveMs = 0;
+  bool _statsDirty = false;
+
   // Power handling
   uint8_t _pendingPower = 0;
   uint32_t _pendingSince = 0;
@@ -275,6 +307,10 @@ private:
   bool applyTargetPower(uint8_t target, int maxRounds = POWER_MAX_ROUNDS, bool quiet = false);
   void saveDesiredPower(uint8_t level);
   void refreshDisplay();
+  void waitMenuClosed();
+  bool readTargetRaw(uint8_t& raw);
+  void tickStats();
+  void saveStats();
   void internalUpdateShutdown(StoveStatus& s);
   void evaluateAutoShutdown();
   bool scheduleEarliestSafeShutdown(uint32_t remainingMs);

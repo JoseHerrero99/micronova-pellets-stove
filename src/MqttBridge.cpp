@@ -1,6 +1,7 @@
 #include "MqttBridge.h"
 #include "AppGlobals.h"
 #include "CaCert.h"
+#include "History.h"
 #include "RemoteCommands.h"
 #include "Settings.h"
 #include "Telemetry.h"
@@ -16,7 +17,7 @@ bool clockValid() { return time(nullptr) > 1700000000; }
 }  // namespace
 
 void MqttBridge::begin() {
-  _mqtt.setBufferSize(2048);
+  _mqtt.setBufferSize(3072);
   _mqtt.setKeepAlive(30);
   _mqtt.setSocketTimeout(10);
   _mqtt.setCallback([this](char* t, uint8_t* payload, unsigned int len) {
@@ -217,6 +218,55 @@ void MqttBridge::publishDiscovery() {
   }
   {
     JsonDocument d;
+    d["name"] = "Temperatura objetivo";
+    d["icon"] = "mdi:thermostat";
+    d["stat_t"] = "~/state";
+    d["val_tpl"] = "{{ value_json.target }}";
+    d["cmd_t"] = "~/set/target";
+    d["min"] = TARGET_TEMP_MIN_C;
+    d["max"] = TARGET_TEMP_MAX_C;
+    d["step"] = 1;
+    d["unit_of_meas"] = "°C";
+    d["mode"] = "box";
+    publishDiscoveryEntity("number", "target", d);
+  }
+  // The flue-gas temperature address could not be confirmed on this stove: clear the entity
+  // that firmware 2.3.0 published
+  pub((String("homeassistant/sensor/micronova_") + gSettings.deviceId() + "/fumes/config").c_str(), "", true);
+  {
+    JsonDocument d;
+    d["name"] = "Ventilador";
+    d["icon"] = "mdi:fan";
+    d["stat_cla"] = "measurement";
+    d["unit_of_meas"] = "rpm";
+    d["ent_cat"] = "diagnostic";
+    d["stat_t"] = "~/state";
+    d["val_tpl"] = "{{ value_json.fan }}";
+    publishDiscoveryEntity("sensor", "fan", d);
+  }
+  {
+    JsonDocument d;
+    d["name"] = "Horas encendida";
+    d["icon"] = "mdi:clock-outline";
+    d["stat_cla"] = "total_increasing";
+    d["unit_of_meas"] = "h";
+    d["ent_cat"] = "diagnostic";
+    d["stat_t"] = "~/state";
+    d["val_tpl"] = "{{ value_json.onHours }}";
+    publishDiscoveryEntity("sensor", "hours", d);
+  }
+  {
+    JsonDocument d;
+    d["name"] = "Encendidos";
+    d["icon"] = "mdi:counter";
+    d["stat_cla"] = "total_increasing";
+    d["ent_cat"] = "diagnostic";
+    d["stat_t"] = "~/state";
+    d["val_tpl"] = "{{ value_json.starts }}";
+    publishDiscoveryEntity("sensor", "starts", d);
+  }
+  {
+    JsonDocument d;
     d["name"] = "Senal WiFi";
     d["dev_cla"] = "signal_strength";
     d["ent_cat"] = "diagnostic";
@@ -283,10 +333,15 @@ void MqttBridge::loop() {
   _lastCheckMs = now;
 
   uint32_t evId = Telemetry::eventId();
-  if (evId != _lastEventId) {
+  bool evChanged = evId != _lastEventId;
+  if (evChanged) {
     _lastEventId = evId;
     String ev = Telemetry::lastEventJson();
     pub(topic("event").c_str(), ev.c_str(), false);
+  }
+  if (evChanged || _forcePublish) {
+    String evs = Telemetry::eventsJson(12);
+    pub(topic("events").c_str(), evs.c_str(), true);  // recent notices, so a freshly opened dashboard has them
   }
 
   String stable = Telemetry::stateJson(true);
@@ -295,6 +350,12 @@ void MqttBridge::loop() {
   if (_forcePublish || heartbeat || (changed && (now - _lastPublishMs) >= STATE_PUBLISH_MIN_INTERVAL_MS)) {
     publishState();
     _lastStable = stable;
+  }
+
+  if (_forcePublish || (now - _lastHistMs) >= 300000UL) {
+    _lastHistMs = now;
+    String h = History::compactJson();
+    pub(topic("hist").c_str(), h.c_str(), true);  // temperature of the last 6 h in 5 min steps
   }
 
   String sch = Telemetry::scheduleJson();

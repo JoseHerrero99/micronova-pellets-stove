@@ -76,6 +76,7 @@ private:
   uint32_t _connectedAtMs = 0;
   bool _postConnectPending = false;
   uint32_t _lastHbTxMs = 0;
+  uint32_t _lastHistMs = 0;
   volatile uint32_t _lastHbRxMs = 0;
   uint32_t _reconnects = 0;
   bool pub(const char* t, const char* payload, bool retain);

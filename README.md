@@ -32,10 +32,12 @@
 - ✅ **Configuración sin recompilar** - Portal WiFi de configuración, ajustes en memoria no volátil y actualización OTA
 - ✅ **Terminal Serial Interactivo** - Consola VT100 para control y diagnóstico local
 - ✅ **Encendido/Apagado Inteligente** - Con protección de tiempo mínimo de funcionamiento
-- ✅ **Ajuste de Potencia** - 5 niveles de potencia con retroalimentación en tiempo real
+- ✅ **Ajuste de Potencia** - 5 niveles, se puede cambiar con la estufa **apagada o encendida**, verificado leyendo el nivel real
+- 🌡️ **Termostato** - Temperatura objetivo (7–40 °C) ajustable desde el panel o Home Assistant, también con la estufa apagada
+- 📈 **Panel completo** - Gráfica de 6 h con la línea del objetivo, texto del display de la estufa, ventilador, horas de uso, nº de encendidos y actividad reciente
 
 ### Automatización Avanzada
-- ⏰ **Programador Semanal** - Hasta 8 entradas programables por día/hora
+- ⏰ **Programador Semanal** - Hasta 8 entradas por día/hora, con potencia y **duración** (se apaga solo tras X horas)
 - ⏲️ **Temporizador de Apagado** - Apagado automático después de X minutos
 - 🛡️ **Protecciones de Seguridad** - Tiempo mínimo de encendido configurable
 - 📊 **Monitoreo de Estado** - Lectura continua de temperatura y estado operativo
@@ -166,12 +168,15 @@ Starlink usa CGNAT, así que no se pueden abrir puertos. En lugar de eso, el ESP
 | `<base>/availability` | ESP32 → | `online` / `offline` (retenido, last will) |
 | `<base>/state` | ESP32 → | JSON de estado (retenido) |
 | `<base>/schedule` | ESP32 → | JSON de la programación (retenido) |
-| `<base>/event` | ESP32 → | Avisos (apagado denegado, etc.) |
-| `<base>/set/power` | → ESP32 | `ON` / `OFF` |
+| `<base>/event` | ESP32 → | Último aviso (apagado denegado, etc.) |
+| `<base>/events` | ESP32 → | Últimos avisos con hora (retenido) |
+| `<base>/hist` | ESP32 → | Temperatura de las últimas 6 h en pasos de 5 min (retenido) |
+| `<base>/set/power` | → ESP32 | `ON` / `OFF` o `{"on":true,"level":3,"timer":120}` |
 | `<base>/set/level` | → ESP32 | `1`..`5` |
 | `<base>/set/timer` | → ESP32 | minutos (`0` cancela) |
+| `<base>/set/target` | → ESP32 | temperatura objetivo en °C enteros (`7`..`40`) |
 | `<base>/set/sched/enable` | → ESP32 | `ON` / `OFF` |
-| `<base>/set/sched/entry` | → ESP32 | `{"i":0,"active":true,"day":1,"hour":7,"minute":30,"power":3}` |
+| `<base>/set/sched/entry` | → ESP32 | `{"i":0,"active":true,"day":1,"hour":7,"minute":30,"power":3,"duration":120}` (`duration` en minutos, `0` = sin apagado) |
 
 La API local (`http://estufa.local/api/state`, `POST /api/set/<comando>`) usa los mismos comandos.
 
@@ -228,11 +233,12 @@ Diagnóstico del enlace:
 ### Panel web / Home Assistant
 
 Desde el panel (local o remoto) o Home Assistant puedes:
-- Encender/apagar la estufa remotamente
-- Ajustar nivel de potencia
+- Encender (con potencia y apagado automático a elegir) y apagar la estufa remotamente
+- Ajustar el nivel de potencia, con la estufa apagada o encendida
+- Subir/bajar la temperatura objetivo del termostato
 - Configurar temporizadores
-- Programar encendidos automáticos (se guardan en memoria no volátil)
-- Monitorear temperatura y estado, y recibir avisos (p. ej. apagado denegado por seguridad)
+- Programar encendidos automáticos con potencia y duración (se guardan en memoria no volátil)
+- Monitorear temperatura, gráfica, estadísticas y estado, y recibir avisos (p. ej. apagado denegado por seguridad)
 
 ## 📚 Estructura del Proyecto
 
@@ -303,6 +309,9 @@ Este proyecto ha sido probado y configurado para un modelo específico de estufa
 | `0x21` | Estado | Valor del estado (ver tabla de estados) |
 | `0x01` | Temperatura | Temperatura ambiente = valor / 2 (°C) |
 | `0xB9` | Potencia (feedback) | Nivel de potencia actual (1-5) ⚠️ **Difiere del original** |
+| `0xBA`–`0xC9` | Display | Texto que muestra la estufa («TRABAJO.», «SET POTENCIA»…) |
+| `0x37` | Ventilador | Valor × 10 = rpm |
+| EEPROM `0x7D` | Termostato | Temperatura objetivo en °C |
 | `0x58` | Comandos | Dirección donde se escriben los comandos |
 
 **Estados (valor leído en `0x21`):**
@@ -325,12 +334,16 @@ Los valores 5, 7, 8, 9 y 10 vienen de otros proyectos con estufas Micronova; en 
 | Power ↑ | `0x50` | Subir nivel de potencia |
 | Power ↓ | `0x54` | Bajar nivel de potencia |
 | ON/OFF | `0x5A` | Apagar: hay que **mantenerlo pulsado** (se envía repetido ~2 s) |
-| Temp ↑ | `0x52` | Subir temperatura objetivo (no usado) |
-| Temp ↓ | `0x58` | Bajar temperatura objetivo (no usado) |
+| Temp ↑ | `0x52` | Subir temperatura objetivo 1 °C |
+| Temp ↓ | `0x58` | Bajar temperatura objetivo 1 °C |
 
 Encender se hace escribiendo `0x01` en la dirección de estado `0x21`.
 
-**Cómo se cambia la potencia (paso a paso):** el firmware envía **una sola pulsación**, vigila el nivel real hasta que cambia (máx. 3 s) y decide la siguiente a partir de lo que ha leído. No supone cómo se comportan las teclas (si la primera solo despierta el display, si el nivel da la vuelta al llegar al límite, repetición automática…); en una prueba con la estufa real, enviar varias pulsaciones seguidas dejaba la potencia en un valor impredecible. Si las teclas responden al revés, lo detecta y se corrige. Con la estufa apagada la potencia también se puede elegir: se guarda en memoria y se usa en cada encendido (y se prueba a aplicar al momento). Si pides potencia mientras se enciende, se guarda y se aplica al llegar a «Funcionando». El apagado también se verifica (la estufa debe pasar a «Limpieza final») y no se reintenta solo, porque la tecla es un interruptor y una segunda pulsación podría volver a encenderla.
+**Cómo se cambia la potencia (medido en la estufa real):** la primera pulsación solo abre el menú «SET POTENCIA» y cada pulsación siguiente sube o baja un nivel, esté la estufa apagada o encendida. El firmware envía `|diferencia| + 1` pulsaciones, espera a que el display deje de mostrar el texto del menú (mientras tanto `0xB9` contiene un carácter, no el nivel) y verifica el nivel real, repitiendo si hace falta. Si pides potencia mientras se enciende, se aplica al llegar a «Funcionando».
+
+**Temperatura objetivo:** está en la EEPROM `0x7D` en °C enteros (7–40, da la vuelta de 40 a 7). Mismo mecanismo de menú (primera pulsación abre, las siguientes ±1 °C), pero la EEPROM solo se actualiza cuando el menú se cierra (~9 s tras la última tecla), así que el firmware espera antes de verificar y elige el sentido más corto aprovechando la vuelta. No se envía ningún encendido mientras haya un menú abierto.
+
+El apagado también se verifica (la estufa debe pasar a «Limpieza final») y no se reintenta solo, porque la tecla es un interruptor y una segunda pulsación podría volver a encenderla.
 
 #### Mapear tu estufa
 
@@ -380,10 +393,12 @@ Por favor, **mantén esta nota y el copyright**.
 - ✅ **No recompiling to configure** - WiFi setup portal, settings in non-volatile storage and OTA updates
 - ✅ **Interactive Serial Terminal** - VT100 console for local control and diagnostics
 - ✅ **Smart On/Off Control** - With minimum runtime protection
-- ✅ **Power Adjustment** - 5 power levels with real-time feedback
+- ✅ **Power Adjustment** - 5 levels, changeable with the stove **off or on**, verified by reading the real level
+- 🌡️ **Thermostat** - Target temperature (7–40 °C) from the dashboard or Home Assistant, also while the stove is off
+- 📈 **Full dashboard** - 6 h chart with the target line, the stove's own display text, fan, hours of use, start count and recent activity
 
 ### Advanced Automation
-- ⏰ **Weekly Scheduler** - Up to 8 programmable entries per day/time
+- ⏰ **Weekly Scheduler** - Up to 8 entries per day/time, each with power and **duration** (switches itself off after X hours)
 - ⏲️ **Shutdown Timer** - Automatic shutdown after X minutes
 - 🛡️ **Safety Protections** - Configurable minimum on-time
 - 📊 **State Monitoring** - Continuous temperature and operational state reading
@@ -514,12 +529,15 @@ Starlink uses CGNAT, so ports cannot be opened. Instead the ESP32 makes an *outb
 | `<base>/availability` | ESP32 → | `online` / `offline` (retained, last will) |
 | `<base>/state` | ESP32 → | State JSON (retained) |
 | `<base>/schedule` | ESP32 → | Schedule JSON (retained) |
-| `<base>/event` | ESP32 → | Notices (shutdown denied, etc.) |
-| `<base>/set/power` | → ESP32 | `ON` / `OFF` |
+| `<base>/event` | ESP32 → | Latest notice (shutdown denied, etc.) |
+| `<base>/events` | ESP32 → | Recent notices with timestamps (retained) |
+| `<base>/hist` | ESP32 → | Temperature of the last 6 h in 5-minute steps (retained) |
+| `<base>/set/power` | → ESP32 | `ON` / `OFF` or `{"on":true,"level":3,"timer":120}` |
 | `<base>/set/level` | → ESP32 | `1`..`5` |
 | `<base>/set/timer` | → ESP32 | minutes (`0` cancels) |
+| `<base>/set/target` | → ESP32 | target temperature in whole °C (`7`..`40`) |
 | `<base>/set/sched/enable` | → ESP32 | `ON` / `OFF` |
-| `<base>/set/sched/entry` | → ESP32 | `{"i":0,"active":true,"day":1,"hour":7,"minute":30,"power":3}` |
+| `<base>/set/sched/entry` | → ESP32 | `{"i":0,"active":true,"day":1,"hour":7,"minute":30,"power":3,"duration":120}` (`duration` in minutes, `0` = no auto-off) |
 
 The local API (`http://estufa.local/api/state`, `POST /api/set/<command>`) uses the same commands.
 
@@ -576,11 +594,12 @@ Link diagnostics:
 ### Web dashboard / Home Assistant
 
 From the dashboard (local or remote) or Home Assistant you can:
-- Turn the stove on/off remotely
-- Adjust power level
+- Turn the stove on (choosing power and auto-off) and off remotely
+- Adjust the power level, stove off or on
+- Raise/lower the thermostat target temperature
 - Set timers
-- Schedule automatic starts (stored in non-volatile memory)
-- Monitor temperature and status, and receive notices (e.g. shutdown denied for safety)
+- Schedule automatic starts with power and duration (stored in non-volatile memory)
+- Monitor temperature, chart, statistics and status, and receive notices (e.g. shutdown denied for safety)
 
 ## 📚 Project Structure
 
@@ -651,6 +670,9 @@ This project has been tested and configured for a specific Micronova stove model
 | `0x21` | State | State value (see the state table) |
 | `0x01` | Temperature | Ambient temperature = value / 2 (°C) |
 | `0xB9` | Power (feedback) | Current power level (1-5) ⚠️ **Differs from original** |
+| `0xBA`–`0xC9` | Display | Text shown by the stove ("TRABAJO.", "SET POTENCIA"…) |
+| `0x37` | Fan | Value × 10 = rpm |
+| EEPROM `0x7D` | Thermostat | Target temperature in °C |
 | `0x58` | Commands | Address where commands are written |
 
 **States (value read at `0x21`):**
@@ -673,12 +695,16 @@ Values 5, 7, 8, 9 and 10 come from other projects using Micronova stoves; they m
 | Power ↑ | `0x50` | Increase power level |
 | Power ↓ | `0x54` | Decrease power level |
 | ON/OFF | `0x5A` | Switch off: the key must be **held** (sent repeatedly for ~2 s) |
-| Temp ↑ | `0x52` | Increase target temperature (not used) |
-| Temp ↓ | `0x58` | Decrease target temperature (not used) |
+| Temp ↑ | `0x52` | Raise target temperature by 1 °C |
+| Temp ↓ | `0x58` | Lower target temperature by 1 °C |
 
 The stove is started by writing `0x01` to the state address `0x21`.
 
-**How power changes work (step by step):** the firmware sends **a single key press**, watches the real level until it changes (up to 3 s) and decides the next press from what it read. It does not assume how the keys behave (whether the first press only wakes the display, whether the level wraps around at the limits, auto-repeat…); in a test with the real stove, sending several presses in a row left the power at an unpredictable value. If the keys respond the other way round it detects it and corrects itself. The power can also be chosen while the stove is off: it is stored in memory and used at every start (and it tries to apply it right away). A power request made while the stove is igniting is kept and applied once it reaches "Working". Shutdown is verified too (the stove must enter "Final cleaning") and is never retried automatically, because the key is a toggle and a second press could switch the stove back on.
+**How power changes work (measured on the real stove):** the first key press only opens the "SET POTENCIA" menu and every following press moves one level up or down, whether the stove is off or on. The firmware sends `|difference| + 1` presses, waits until the display stops showing the menu text (meanwhile `0xB9` holds a character, not the level) and verifies the real level, repeating if needed. A power request made while the stove is igniting is applied once it reaches "Working".
+
+**Target temperature:** stored in EEPROM `0x7D` in whole °C (7–40, wrapping from 40 to 7). Same menu mechanism (first press opens, the next ones move ±1 °C), but the EEPROM is only updated when the menu closes (~9 s after the last key), so the firmware waits before verifying and takes the shorter direction using the wrap-around. A start is never sent while a menu is open.
+
+Shutdown is verified too (the stove must enter "Final cleaning") and is never retried automatically, because the key is a toggle and a second press could switch the stove back on.
 
 #### Mapping your stove
 

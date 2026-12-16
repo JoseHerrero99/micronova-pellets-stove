@@ -16,4 +16,8 @@ void tick();
  *  flags: bit0 = serial link OK, bit1 = stove on. Oldest first. */
 String json();
 
+/** @brief Compact version for MQTT: last 6 h in 5-minute steps,
+ *  {"step":300,"t":[temp*10,...],"on":"0011..."} oldest first (~500 bytes) */
+String compactJson();
+
 }  // namespace History
