@@ -5,6 +5,10 @@
  * Provides the main control logic for Micronova pellet stove operations including
  * power management, state monitoring, safety enforcement, and auto-shutdown features.
  * Acts as the primary interface between user commands and hardware communication.
+ *
+ * Threading model: everything that WRITES to the stove (startStove, requestShutdown,
+ * setPowerLevel) must run in the communication task (see TaskManager) so key presses
+ * never interleave. poll() only reads. Other tasks go through the command queue.
  */
 
 #pragma once
@@ -23,18 +27,45 @@
 /**
  * @enum StoveRunState
  * @brief Operating states of the pellet stove
- * 
- * Represents the actual physical state of the stove during operation.
- * States are based on Micronova controller state bytes.
+ *
+ * Values 0-10 are exactly the raw state byte read from RAM 0x21 (see the
+ * Micronova reverse-engineering projects). Anything above 10 is reported as
+ * ALARM_OTHER, and unrecognised codes keep their raw value in StoveStatus.
  */
 enum StoveRunState : uint8_t {
-  STOVE_OFF = 0,            ///< Stove is completely off and cold
-  STOVE_STARTING = 1,       ///< Ignition sequence in progress
-  STOVE_LOADING_PELLET = 2, ///< Loading pellets into burn chamber
-  STOVE_FIRE_PRESENT = 3,   ///< Fire detected, warming up
-  STOVE_WORKING = 4,        ///< Normal operating mode
-  STOVE_FINAL_CLEAN = 6,    ///< Final cleaning cycle before shutdown
-  STOVE_UNDEFINED = 255     ///< Unknown or error state
+  STOVE_OFF = 0,                  ///< Stove is completely off
+  STOVE_STARTING = 1,             ///< Ignition sequence in progress
+  STOVE_LOADING_PELLET = 2,       ///< Loading pellets into burn chamber
+  STOVE_FIRE_PRESENT = 3,         ///< Ignition / fire detected, warming up
+  STOVE_WORKING = 4,              ///< Normal operating mode
+  STOVE_BRAZIER_CLEAN = 5,        ///< Periodic brazier cleaning while working
+  STOVE_FINAL_CLEAN = 6,          ///< Final cleaning cycle before shutdown
+  STOVE_STANDBY = 7,              ///< Room temperature reached, waiting
+  STOVE_ALARM_NO_PELLET = 8,      ///< Alarm: out of pellets
+  STOVE_ALARM_IGNITION_FAIL = 9,  ///< Alarm: ignition failed
+  STOVE_ALARM_OTHER = 10,         ///< Any other alarm (code in rawStateValue)
+  STOVE_UNDEFINED = 255           ///< No valid reading yet
+};
+
+/** @brief True for the alarm states */
+inline bool stoveIsAlarm(StoveRunState s) {
+  return s == STOVE_ALARM_NO_PELLET || s == STOVE_ALARM_IGNITION_FAIL || s == STOVE_ALARM_OTHER;
+}
+
+/** @brief Outcome of a shutdown request */
+enum class ShutdownResult : uint8_t {
+  Ok,            ///< Stove entered final cleaning / is off
+  DeniedSafety,  ///< Minimum on-time not elapsed (auto-shutdown scheduled instead)
+  NotConfirmed,  ///< Command sent but the state did not change
+  AlreadyOff     ///< Already off or already shutting down
+};
+
+/** @brief Outcome of a power level request */
+enum class PowerResult : uint8_t {
+  Ok,          ///< Level reached
+  Deferred,    ///< Stove is igniting: level will be applied once it is working
+  Failed,      ///< Could not reach the level (see event)
+  NotRunning   ///< Stove is off / not in a state that accepts the request
 };
 
 // ============================================================================
@@ -44,138 +75,96 @@ enum StoveRunState : uint8_t {
 /**
  * @struct StoveStatus
  * @brief Complete snapshot of stove operational status
- * 
- * Contains all relevant state information for monitoring and decision making.
- * Returned by getStatusSnapshot() for thread-safe status queries.
  */
 struct StoveStatus {
   StoveRunState state;                    ///< Current operating state
-  uint8_t rawStateValue;                  ///< Raw state byte from controller
+  uint8_t rawStateValue;                  ///< Raw state byte from the stove
   uint8_t powerLevel;                     ///< Current power level (1-5)
   float ambientTemp;                      ///< Ambient temperature in °C
   bool canShutdown;                       ///< Whether safe shutdown is allowed
+  bool commOk;                            ///< Serial link to the stove is healthy
   uint32_t msSinceOn;                     ///< Milliseconds since stove turned on
   uint32_t msRemainingToAllowShutdown;    ///< Milliseconds until safe shutdown allowed
 };
+
+/** @brief Callback used to report notable events (level: "info" | "warn" | "error") */
+typedef void (*StoveEventSink)(const char* level, const char* text);
 
 // ============================================================================
 // CONTROLLER CLASS
 // ============================================================================
 
-/**
- * @class StoveController
- * @brief Main controller for pellet stove operations
- * 
- * Manages all aspects of stove control including:
- * - Power on/off with safety enforcement
- * - Power level adjustment with feedback synchronization
- * - Temperature monitoring
- * - Auto-shutdown timer management
- * - State transition tracking
- * 
- * Thread-safe for use with FreeRTOS tasks via mutex protection.
- */
 class StoveController {
 public:
-  // ========================================================================
-  // Construction & Initialization
-  // ========================================================================
-  
-  /**
-   * @brief Constructor - initializes internal state
-   */
   StoveController();
   
   /**
    * @brief Initialize controller with communication interface
    * @param comm Pointer to IStoveComm implementation (hardware or simulation)
-   * 
-   * Creates mutex for thread safety and prepares for operation.
    */
   void begin(IStoveComm* comm);
-  
-  // ========================================================================
-  // Periodic Operations
-  // ========================================================================
+
+  /** @brief Set the function that receives notable events (alarms, failures...) */
+  void setEventSink(StoveEventSink sink) { _eventSink = sink; }
   
   /**
-   * @brief Poll stove for current status (call periodically)
-   * 
-   * Reads state, temperature, and power from stove hardware.
-   * Updates internal tracking and evaluates auto-shutdown conditions.
-   * Should be called at regular intervals (see POLL_INTERVAL_* in Config.h).
+   * @brief Poll stove for current status (call periodically, read-only)
+   *
+   * Reads state, power and temperature, tracks link health and evaluates the
+   * auto-shutdown deadline. Never writes to the stove.
    */
   void poll();
   
-  // ========================================================================
-  // Power Control
-  // ========================================================================
-  
   /**
-   * @brief Start the stove
-   * 
-   * Initiates the stove startup sequence. The stove will progress through
-   * STARTING -> LOADING -> FIRE -> WORKING states automatically.
-   * Safe to call even if stove is already on.
+   * @brief Start the stove and wait for confirmation
+   * @return true if the stove is (now) running, false if it did not react
+   *
+   * Does nothing if the stove is already on. Retries the command up to 3 times,
+   * checking the state in between. Blocks for up to ~20 s.
    */
-  void startStove();
+  bool startStove();
   
   /**
    * @brief Request stove shutdown
-   * @return true if shutdown initiated, false if denied due to safety constraints
-   * 
-   * Attempts to shut down the stove. May be denied if minimum safe on-time
-   * has not elapsed (see ENFORCE_MIN_ON_TIME and SAFETY_MIN_ON_TIME_MS).
-   * If allowed, sends repeated shutdown commands for reliable operation.
+   * @return see ShutdownResult
+   *
+   * Denied while the minimum on-time has not elapsed. Otherwise holds the
+   * ON/OFF key and verifies that the stove enters its final cleaning cycle.
+   * Not retried automatically: the key is a toggle, so a second press after a
+   * slow reaction could switch the stove back on.
    */
-  bool requestShutdown();
+  ShutdownResult requestShutdown();
   
   /**
-   * @brief Set target power level
-   * @param level Desired power level (1-5, where 1=lowest, 5=highest)
-   * 
-   * Adjusts stove power by sending incremental POWER_PLUS/MINUS commands.
-   * Power adjustment happens asynchronously during subsequent poll() calls.
-   * Only effective when stove is in WORKING state.
+   * @brief Set target power level (1-5)
+   * @return see PowerResult
+   *
+   * Closed loop: presses the key, waits for the stove to settle, reads the level
+   * back and corrects up to POWER_MAX_ROUNDS times. While the stove is still
+   * igniting the request is kept and applied once it reaches WORKING (see
+   * takePendingPower()).
    */
-  void setPowerLevel(uint8_t level);
-  
+  PowerResult setPowerLevel(uint8_t level);
+
   /**
-   * @brief Get current power level
-   * @return Current power level (1-5)
-   * 
-   * Thread-safe read of current power level.
+   * @brief Get a power request that was deferred until the stove is working
+   * @return level to apply now, or 0 if none (poll task calls this and queues it)
    */
+  uint8_t takePendingPower();
+  
   uint8_t getPowerLevel() const;
   
-  // ========================================================================
-  // Status Queries
-  // ========================================================================
-  
-  /**
-   * @brief Get complete status snapshot
-   * @return StoveStatus structure with current state information
-   * 
-   * Thread-safe method to retrieve all status information at once.
-   * Useful for UI updates and decision making.
-   */
+  /** @brief Thread-safe snapshot of everything */
   StoveStatus getStatusSnapshot();
   
-  /**
-   * @brief Check if stove is currently on
-   * @return true if stove is on (any non-OFF state), false if off
-   * 
-   * Thread-safe power state check.
-   */
+  /** @brief true if the stove is in any state other than OFF */
   bool isOn() const;
   
-  /**
-   * @brief Check if power adjustment is in progress
-   * @return true if currently adjusting power level
-   * 
-   * Used to prevent concurrent power adjustments.
-   */
+  /** @brief true while a power adjustment is running */
   bool isPowerAdjustInProgress() const;
+
+  /** @brief true while the serial link answers */
+  bool isCommOk() const { return _commOk; }
   
   // ========================================================================
   // Auto-Shutdown Timer
@@ -185,123 +174,72 @@ public:
    * @brief Set automatic shutdown timer
    * @param minutes Number of minutes until auto-shutdown (from now)
    * @return Actual minutes set (may be adjusted for safety), or 0 if rejected
-   * 
-   * Schedules automatic shutdown after specified time. Timer only counts down
-   * while stove is on. If stove is off, timer is disabled.
-   * Maximum duration is AUTO_SHUTDOWN_MAX_MIN from Config.h.
-   * Minimum duration may be enforced to allow safe shutdown window.
    */
   uint32_t setAutoShutdown(uint32_t minutes);
   
-  /**
-   * @brief Disable auto-shutdown timer
-   * 
-   * Cancels any pending auto-shutdown.
-   */
   void disableAutoShutdown();
-  
-  /**
-   * @brief Check if auto-shutdown is currently enabled
-   * @return true if auto-shutdown is scheduled, false otherwise
-   */
   bool isAutoShutdownEnabled() const;
-  
-  /**
-   * @brief Get remaining time until auto-shutdown
-   * @return Milliseconds remaining, or 0 if auto-shutdown not enabled
-   * 
-   * Returns the actual countdown value. Only counts down while stove is on.
-   */
   uint32_t getAutoShutdownRemainingMs() const;
 
+  /**
+   * @brief Check (and clear) whether the auto-shutdown deadline has been reached
+   * @return true once; the poll task then queues a SHUTDOWN command
+   */
+  bool takeAutoShutdownDue();
+
 private:
-  // ========================================================================
-  // Internal State Variables
-  // ========================================================================
-  
-  IStoveComm* _comm;                   ///< Communication interface pointer
-  SemaphoreHandle_t _stateMutex;       ///< Mutex for thread-safe access
+  IStoveComm* _comm;
+  SemaphoreHandle_t _stateMutex;
+  StoveEventSink _eventSink = nullptr;
   
   // Power and State Tracking
-  bool _isOn;                          ///< Stove on/off state
-  StoveRunState _currentState;         ///< Current operating state
-  uint32_t _onStartMillis;             ///< Time when stove was turned on
-  uint32_t _lastStateChangeMillis;     ///< Time of last state transition
+  bool _isOn;
+  StoveRunState _currentState;
+  uint8_t _rawState = 0;
+  bool _haveState = false;
+  uint32_t _onStartMillis;
+  uint32_t _lastStateChangeMillis;
   
   // Sensor Data
-  float _ambientTemp;                  ///< Current ambient temperature
-  uint8_t _physicalPower;              ///< Physical power level from stove
+  float _ambientTemp;
+  uint8_t _physicalPower;
   
-  // Power Adjustment
-  bool _powerAdjustInProgress;         ///< Power adjustment active flag
+  // Link health
+  volatile bool _commOk = true;
+  uint8_t _commFails = 0;
+  
+  // Activity flags (written by the comm task, read by the poll task)
+  volatile bool _powerAdjustInProgress;
+  volatile bool _shutdownInProgress;
+  volatile bool _startInProgress;
+  
+  // Power handling
+  uint8_t _pendingPower = 0;
+  uint32_t _pendingSince = 0;
+  uint32_t _lastPowerKeyMs = 0;
+  bool _powerKeyUsed = false;
+  uint32_t _awakeWindowMs = 3000;   ///< Learned: how long the display stays awake after a key press
+  bool _powerKeysInverted = false;
+  bool _startRequested = false;
+  uint32_t _startRequestedMs = 0;
   
   // Auto-Shutdown
-  bool _autoShutdownEnabled;           ///< Auto-shutdown enabled flag
-  uint32_t _autoShutdownMinutes;       ///< Requested auto-shutdown duration
-  uint32_t _autoShutdownDeadlineMs;    ///< Absolute deadline for auto-shutdown
-  bool _shutdownInProgress;            ///< Shutdown sequence active flag
+  bool _autoShutdownEnabled;
+  uint32_t _autoShutdownMinutes;
+  uint32_t _autoShutdownDeadlineMs;
+  bool _autoShutdownDue = false;
   
-  // ========================================================================
-  // Internal Helper Methods
-  // ========================================================================
-  
-  /**
-   * @brief Decode raw state byte into StoveRunState
-   * @param data Pointer to state byte buffer
-   * @param len Length of data (should be 1)
-   * @return Decoded StoveRunState
-   */
-  StoveRunState decodeState(const uint8_t* data, int len);
-  
-  /**
-   * @brief Update ambient temperature from stove
-   * 
-   * Reads temperature sensor and updates internal state.
-   */
+  void emit(const char* level, const char* text);
+  static StoveRunState decodeState(uint8_t raw);
+
+  /** @brief Read the state byte and update internal tracking; false if the read failed */
+  bool refreshState();
+  void applyRawState(uint8_t raw);
+  bool readPower(uint8_t& level);
   void updateAmbientTemp();
-  
-  /**
-   * @brief Read ambient temperature from stove
-   * @return Temperature in degrees Celsius
-   */
-  float readAmbientTemperature();
-  
-  /**
-   * @brief Synchronize physical power level with stove
-   * 
-   * Reads current power level from stove hardware.
-   */
-  void syncPhysicalPower();
-  
-  /**
-   * @brief Apply target power level adjustments
-   * @param target Target power level (1-5)
-   * 
-   * Sends incremental power commands to reach target level.
-   */
-  void applyTargetPower(uint8_t target);
-  
-  /**
-   * @brief Update shutdown-related status fields
-   * @param s Reference to StoveStatus structure to update
-   * 
-   * Calculates canShutdown and time remaining fields.
-   */
+  void noteComm(bool ok);
+  bool applyTargetPower(uint8_t target);
   void internalUpdateShutdown(StoveStatus& s);
-  
-  /**
-   * @brief Evaluate and trigger auto-shutdown if due
-   * 
-   * Called by poll() to check if auto-shutdown deadline has been reached.
-   */
   void evaluateAutoShutdown();
-  
-  /**
-   * @brief Schedule earliest safe shutdown time
-   * @param remainingMs Desired remaining time in milliseconds
-   * @return true if scheduled successfully
-   * 
-   * Ensures shutdown is scheduled beyond minimum safe on-time.
-   */
   bool scheduleEarliestSafeShutdown(uint32_t remainingMs);
 };

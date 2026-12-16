@@ -28,7 +28,12 @@ const char* stateName(StoveRunState s) {
     case STOVE_LOADING_PELLET: return "Cargando pellet";
     case STOVE_FIRE_PRESENT: return "Llama presente";
     case STOVE_WORKING: return "Funcionando";
+    case STOVE_BRAZIER_CLEAN: return "Limpiando brasero";
     case STOVE_FINAL_CLEAN: return "Limpieza final";
+    case STOVE_STANDBY: return "En espera";
+    case STOVE_ALARM_NO_PELLET: return "Alarma: sin pellets";
+    case STOVE_ALARM_IGNITION_FAIL: return "Alarma: fallo de encendido";
+    case STOVE_ALARM_OTHER: return "Alarma";
     default: return "Desconocido";
   }
 }
@@ -75,7 +80,14 @@ String stateJson(bool stableOnly) {
 
   JsonDocument doc;
   doc["state"] = (int)s.state;
-  doc["stateName"] = stateName(s.state);
+  doc["raw"] = s.rawStateValue;
+  if (s.state == STOVE_ALARM_OTHER) {
+    doc["stateName"] = String("Alarma (código ") + s.rawStateValue + ")";
+  } else {
+    doc["stateName"] = stateName(s.state);
+  }
+  doc["alarm"] = stoveIsAlarm(s.state);
+  doc["comm"] = s.commOk;
   doc["on"] = gController.isOn();
   doc["power"] = s.powerLevel;
   doc["temp"] = serialized(String(s.ambientTemp, 1));

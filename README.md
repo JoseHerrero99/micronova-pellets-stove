@@ -195,15 +195,19 @@ Comandos Principales:
   off           - Apagar estufa
   power <1-5>   - Establecer nivel de potencia
   temp          - Mostrar temperatura
-  
+
 Scheduler:
-  sched_list    - Listar programaciones
-  sched_set <idx> <active> <day> <hour> <min> <power>
-  
+  sched list
+  sched set <idx> <active> <day> <hour> <min> <power>
+
 Timer:
-  timer set <minutos>
-  timer cancel
-  timer status
+  timer <minutos> | timer status | timer cancel
+
+Diagnóstico del enlace:
+  comm                    - Lecturas, reintentos, errores de checksum...
+  comm debug on|off       - Imprime cada trama enviada/recibida
+  ram <dir> | eeprom <dir>
+  dump ram|ee [desde] [hasta]   - Tabla de valores (ver "Mapear tu estufa")
 ```
 
 ### Panel web / Home Assistant
@@ -254,19 +258,24 @@ build_flags = -DSIMULATION_MODE
 
 Comandos de simulación disponibles:
 ```
-sim_state <0-6>      # Forzar estado
-sim_power <1-5>      # Forzar potencia
-sim_temp <°C>        # Forzar temperatura
-sim_fail             # Activar modo falla
-sim_recover          # Recuperar de falla
+simstate <código>    # Forzar estado (0-10; 8=sin pellets, 9=fallo encendido, >10=alarma)
+simpower <1-5>       # Forzar potencia
+simtemp <°C>         # Forzar temperatura
+simfail              # El cable "se desconecta" (todas las lecturas fallan)
+simrecover           # Recuperar
 ```
+
+El simulador imita las particularidades de la estufa real: respuestas `[checksum, valor]`, la primera pulsación de potencia solo despierta el display, el nivel nuevo tarda unos segundos en reflejarse y el apagado exige mantener pulsada la tecla ON/OFF.
 
 ### Protocolo Micronova
 
 El sistema implementa el protocolo Micronova estándar:
 - **Baud Rate**: 1200
 - **Configuración**: 8 bits, sin paridad, 2 bits de parada (8N2)
-- **Checksum**: Implementado según especificación Micronova
+- **Lectura**: se envían `[0x00 (RAM) | 0x20 (EEPROM), dirección]` y la estufa responde **2 bytes: `[checksum, valor]`**, con `checksum = dirección + valor` (módulo 256). El firmware valida cada respuesta, descarta bytes basura y reintenta hasta 3 veces.
+- **Escritura**: `[0x80 (RAM) | 0xA0 (EEPROM), dirección, valor, checksum]` con `checksum = suma de los tres anteriores`. No hay respuesta, así que las órdenes se verifican leyendo el estado después.
+
+> Antes se interpretaba el primer byte de la respuesta como dato: el «estado apagado `0x21`» era en realidad el checksum de leer la dirección `0x21` con valor 0, y la temperatura se calculaba con el checksum (salía ~0,5 °C de más).
 
 #### Direcciones RAM Específicas de Esta Estufa
 
@@ -276,20 +285,41 @@ Este proyecto ha sido probado y configurado para un modelo específico de estufa
 
 | Dirección | Función | Descripción |
 |-----------|---------|-------------|
-| `0x21` | Estado | Byte de estado de la estufa (OFF=0x21, WORKING=0x04, etc.) |
-| `0x01` | Temperatura | Temperatura ambiente en grados Celsius |
+| `0x21` | Estado | Valor del estado (ver tabla de estados) |
+| `0x01` | Temperatura | Temperatura ambiente = valor / 2 (°C) |
 | `0xB9` | Potencia (feedback) | Nivel de potencia actual (1-5) ⚠️ **Difiere del original** |
 | `0x58` | Comandos | Dirección donde se escriben los comandos |
 
-**Comandos de Control (escritos en dirección 0x58):**
+**Estados (valor leído en `0x21`):**
+
+| Valor | Estado | Valor | Estado |
+|-------|--------|-------|--------|
+| 0 | Apagada | 6 | Limpieza final |
+| 1 | Encendiendo | 7 | En espera (temperatura alcanzada) |
+| 2 | Cargando pellet | 8 | **Alarma: sin pellets** |
+| 3 | Llama presente / ignición | 9 | **Alarma: fallo de encendido** |
+| 4 | Funcionando | 10 y superiores | **Otras alarmas** (el código se muestra) |
+| 5 | Limpieza de brasero | | |
+
+Los valores 5, 7, 8, 9 y 10 vienen de otros proyectos con estufas Micronova; en tu modelo pueden variar. Si ves un código de alarma nuevo, el firmware lo avisa con su valor.
+
+**Comandos de Control (escritos en dirección 0x58, emulan el mando):**
 
 | Comando | Valor | Acción |
 |---------|-------|--------|
-| Power + | `0x54` | Incrementar nivel de potencia |
-| Power - | `0x50` | Decrementar nivel de potencia |
-| ON/OFF | `0x5A` | Encender/Apagar estufa |
-| Temp + | `0x52` | Incrementar temperatura objetivo (no usado) |
-| Temp - | `0x58` | Decrementar temperatura objetivo (no usado) |
+| Power ↑ | `0x50` | Subir nivel de potencia |
+| Power ↓ | `0x54` | Bajar nivel de potencia |
+| ON/OFF | `0x5A` | Apagar: hay que **mantenerlo pulsado** (se envía repetido ~2 s) |
+| Temp ↑ | `0x52` | Subir temperatura objetivo (no usado) |
+| Temp ↓ | `0x58` | Bajar temperatura objetivo (no usado) |
+
+Encender se hace escribiendo `0x01` en la dirección de estado `0x21`.
+
+**Cómo se cambia la potencia (bucle cerrado):** la primera pulsación solo despierta el display. El firmware envía las pulsaciones, espera 4 s, **lee el nivel real** y corrige hasta 3 rondas; además aprende cuánto tiempo se queda despierto el display. Si pides potencia mientras la estufa está encendiéndose, la petición se guarda y se aplica al llegar a «Funcionando». El apagado también se verifica (la estufa debe pasar a «Limpieza final») y no se reintenta solo, porque la tecla es un interruptor y una segunda pulsación podría volver a encenderla.
+
+#### Mapear tu estufa
+
+Para descubrir direcciones o estados de tu modelo, deja la estufa en un estado concreto y haz `dump ram` (≈40 s). Repite en otro estado y compara las tablas: las direcciones que cambian son las interesantes (`dump ee` hace lo mismo con la EEPROM). Con `comm debug on` ves las tramas crudas.
 
 ⚠️ **Nota Importante**: La dirección de feedback de potencia (`0xB9`) es **diferente** a la del proyecto original (`0x34`). Si tienes otra estufa Micronova y no funciona, prueba:
 1. Cambiar `RAM_ADDR_POWER_FEEDBACK` de `0xB9` a `0x34` en `Config.h`
@@ -498,15 +528,19 @@ Main Commands:
   off           - Turn stove off
   power <1-5>   - Set power level
   temp          - Show temperature
-  
+
 Scheduler:
-  sched_list    - List schedules
-  sched_set <idx> <active> <day> <hour> <min> <power>
-  
+  sched list
+  sched set <idx> <active> <day> <hour> <min> <power>
+
 Timer:
-  timer set <minutes>
-  timer cancel
-  timer status
+  timer <minutes> | timer status | timer cancel
+
+Link diagnostics:
+  comm                    - Reads, retries, checksum errors...
+  comm debug on|off       - Print every frame sent/received
+  ram <addr> | eeprom <addr>
+  dump ram|ee [from] [to] - Value table (see "Mapping your stove")
 ```
 
 ### Web dashboard / Home Assistant
@@ -557,19 +591,24 @@ build_flags = -DSIMULATION_MODE
 
 Available simulation commands:
 ```
-sim_state <0-6>      # Force state
-sim_power <1-5>      # Force power
-sim_temp <°C>        # Force temperature
-sim_fail             # Enable failure mode
-sim_recover          # Recover from failure
+simstate <code>      # Force state (0-10; 8=no pellets, 9=ignition failure, >10=alarm)
+simpower <1-5>       # Force power
+simtemp <°C>         # Force temperature
+simfail              # The cable is "unplugged" (every read fails)
+simrecover           # Recover
 ```
+
+The simulator mimics the real stove's quirks: `[checksum, value]` answers, the first power key press only wakes the display, the new level shows up a few seconds later, and switching off requires holding the ON/OFF key.
 
 ### Micronova Protocol
 
 The system implements the standard Micronova protocol:
 - **Baud Rate**: 1200
 - **Configuration**: 8 bits, no parity, 2 stop bits (8N2)
-- **Checksum**: Implemented according to Micronova specification
+- **Read**: send `[0x00 (RAM) | 0x20 (EEPROM), address]`; the stove answers **2 bytes: `[checksum, value]`**, where `checksum = address + value` (mod 256). The firmware validates every answer, tolerates stray bytes and retries up to 3 times.
+- **Write**: `[0x80 (RAM) | 0xA0 (EEPROM), address, value, checksum]` with `checksum = sum of the previous three`. There is no answer, so commands are verified by reading the state afterwards.
+
+> The previous version treated the first reply byte as data: the "OFF state `0x21`" was really the checksum of reading address `0x21` with value 0, and the temperature was computed from the checksum (about 0.5 °C too high).
 
 #### Specific RAM Addresses for This Stove
 
@@ -579,20 +618,41 @@ This project has been tested and configured for a specific Micronova stove model
 
 | Address | Function | Description |
 |---------|----------|-------------|
-| `0x21` | State | Stove state byte (OFF=0x21, WORKING=0x04, etc.) |
-| `0x01` | Temperature | Ambient temperature in Celsius |
+| `0x21` | State | State value (see the state table) |
+| `0x01` | Temperature | Ambient temperature = value / 2 (°C) |
 | `0xB9` | Power (feedback) | Current power level (1-5) ⚠️ **Differs from original** |
 | `0x58` | Commands | Address where commands are written |
 
-**Control Commands (written to address 0x58):**
+**States (value read at `0x21`):**
+
+| Value | State | Value | State |
+|-------|-------|-------|-------|
+| 0 | Off | 6 | Final cleaning |
+| 1 | Starting | 7 | Standby (temperature reached) |
+| 2 | Loading pellets | 8 | **Alarm: out of pellets** |
+| 3 | Fire present / ignition | 9 | **Alarm: ignition failure** |
+| 4 | Working | 10 and above | **Other alarms** (the code is shown) |
+| 5 | Brazier cleaning | | |
+
+Values 5, 7, 8, 9 and 10 come from other projects using Micronova stoves; they may differ on your model. If a new alarm code shows up, the firmware reports it with its value.
+
+**Control Commands (written to address 0x58, they emulate the remote):**
 
 | Command | Value | Action |
 |---------|-------|--------|
-| Power + | `0x54` | Increase power level |
-| Power - | `0x50` | Decrease power level |
-| ON/OFF | `0x5A` | Turn stove on/off |
-| Temp + | `0x52` | Increase target temperature (not used) |
-| Temp - | `0x58` | Decrease target temperature (not used) |
+| Power ↑ | `0x50` | Increase power level |
+| Power ↓ | `0x54` | Decrease power level |
+| ON/OFF | `0x5A` | Switch off: the key must be **held** (sent repeatedly for ~2 s) |
+| Temp ↑ | `0x52` | Increase target temperature (not used) |
+| Temp ↓ | `0x58` | Decrease target temperature (not used) |
+
+The stove is started by writing `0x01` to the state address `0x21`.
+
+**How power changes work (closed loop):** the first key press only wakes the display. The firmware sends the presses, waits 4 s, **reads the real level back** and corrects for up to 3 rounds; it also learns how long the display stays awake. A power request made while the stove is igniting is kept and applied once it reaches "Working". Shutdown is verified too (the stove must enter "Final cleaning") and is never retried automatically, because the key is a toggle and a second press could switch the stove back on.
+
+#### Mapping your stove
+
+To discover addresses or states for your model, leave the stove in a given state and run `dump ram` (≈40 s). Repeat in another state and compare the tables: the addresses that change are the interesting ones (`dump ee` does the same for the EEPROM). `comm debug on` shows the raw frames.
 
 ⚠️ **Important Note**: The power feedback address (`0xB9`) is **different** from the original project (`0x34`). If you have another Micronova stove and it doesn't work, try:
 1. Change `RAM_ADDR_POWER_FEEDBACK` from `0xB9` to `0x34` in `Config.h`

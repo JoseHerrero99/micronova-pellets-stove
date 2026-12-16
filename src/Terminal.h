@@ -255,6 +255,8 @@ private:
   void cmdSchedSummary();              ///< Show schedule summary
   void cmdClear();                     ///< Clear screen
   void cmdTemp();                      ///< Show temperature
+  void cmdComm(const String& arg);     ///< Serial link statistics / debug
+  void cmdDump(const String& arg);     ///< Dump a RAM/EEPROM range
   void cmdQuiet(const String& arg);    ///< Toggle quiet mode
   void cmdWifi(const String& rest);    ///< WiFi configuration
   

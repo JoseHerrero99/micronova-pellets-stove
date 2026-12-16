@@ -1,4 +1,5 @@
 #include "Terminal.h"
+#include "AppGlobals.h"
 #ifdef SIMULATION_MODE
   #include "SimStoveComm.h"
 #endif
@@ -287,6 +288,8 @@ void Terminal::handleLine(String line){
   }
   else if (cmd=="clear") cmdClear();
   else if (cmd=="temp") cmdTemp();
+  else if (cmd=="comm") cmdComm(rest);
+  else if (cmd=="dump") cmdDump(rest);
   else if (cmd=="quiet") cmdQuiet(rest);
   else if (cmd=="wifi") cmdWifi(rest);
   else if (cmd=="reboot"){
@@ -308,8 +311,8 @@ void Terminal::cmdHelp(){
   _serial->print("\r\nCommands:");
   _serial->print("\r\n  help");
   _serial->print("\r\n  status");
-  _serial->print("\r\n  ram <addr>");
-  _serial->print("\r\n  eeprom <addr>");
+  _serial->print("\r\n  ram <addr> | eeprom <addr> | dump ram|ee [from] [to]");
+  _serial->print("\r\n  comm | comm debug on|off   (estadísticas / tramas del enlace con la estufa)");
   _serial->print("\r\n  on / off");
   _serial->print("\r\n  power <1..5>");
   _serial->print("\r\n  timer <min> | timer status | timer cancel");
@@ -327,7 +330,8 @@ void Terminal::cmdHelp(){
 void Terminal::cmdStatus(){
   StoveStatus s=_controller->getStatusSnapshot();
   _serial->print("\r\n---- Status ----");
-  _serial->printf("\r\nState=%u", s.state);
+  _serial->printf("\r\nState=%u (raw=%u)", s.state, s.rawStateValue);
+  _serial->printf("\r\nComm=%s", s.commOk?"OK":"SIN COMUNICACIÓN");
   _serial->printf("\r\nAmbient=%.2f C", s.ambientTemp);
   _serial->printf("\r\nPower=%u", s.powerLevel);
   _serial->printf("\r\nmsSinceOn=%lu", (unsigned long)s.msSinceOn);
@@ -339,30 +343,31 @@ void Terminal::cmdStatus(){
 void Terminal::cmdRam(const String& arg){
   if (arg.isEmpty()){ _serial->print("\r\nUsage: ram <addr>"); return; }
   uint8_t addr=(uint8_t)strtol(arg.c_str(), nullptr, 0);
-  uint8_t buf[64]; int len=_comm->readRAM(addr, buf);
-  _serial->printf("\r\nRAM 0x%02X len=%d", addr, len);
-  for(int i=0;i<len;i++) _serial->printf("\r\n [%d]=0x%02X", i, buf[i]);
+  uint8_t v;
+  if (_comm->readRAM(addr, v)) _serial->printf("\r\nRAM 0x%02X = 0x%02X (%u)", addr, v, v);
+  else _serial->printf("\r\nRAM 0x%02X: sin respuesta válida", addr);
 }
 
 void Terminal::cmdEE(const String& arg){
   if (arg.isEmpty()){ _serial->print("\r\nUsage: eeprom <addr>"); return; }
   uint8_t addr=(uint8_t)strtol(arg.c_str(), nullptr, 0);
-  uint8_t buf[16]; int len=_comm->readEEPROM(addr, buf);
-  _serial->printf("\r\nEEPROM 0x%02X len=%d", addr, len);
-  for(int i=0;i<len;i++) _serial->printf("\r\n [%d]=0x%02X", i, buf[i]);
+  uint8_t v;
+  if (_comm->readEEPROM(addr, v)) _serial->printf("\r\nEEPROM 0x%02X = 0x%02X (%u)", addr, v, v);
+  else _serial->printf("\r\nEEPROM 0x%02X: sin respuesta válida", addr);
 }
 
-void Terminal::cmdOn(){ _serial->print("\r\nStart request."); _controller->startStove(); }
+void Terminal::cmdOn(){
+  _serial->print(cmdStart() ? "\r\nOrden de encendido en cola." : "\r\nCola de comandos llena.");
+}
 void Terminal::cmdOff(){
-  if (!_controller->requestShutdown()) _serial->print("\r\nShutdown refused (safety).");
-  else _serial->print("\r\nShutdown sequence initiated.");
+  _serial->print(cmdShutdown() ? "\r\nOrden de apagado en cola (el resultado sale en el log)." : "\r\nCola de comandos llena.");
 }
 
 void Terminal::cmdPower(const String& arg){
   if (arg.isEmpty()){ _serial->print("\r\nUsage: power <1..5>"); return; }
-  uint8_t p=(uint8_t)arg.toInt();
-  _controller->setPowerLevel(p);
-  _serial->printf("\r\nPower target=%u", p);
+  long p=arg.toInt();
+  if (p<1 || p>5){ _serial->print("\r\nUsage: power <1..5>"); return; }
+  _serial->print(cmdSetPower((uint8_t)p) ? "\r\nAjuste de potencia en cola." : "\r\nCola de comandos llena.");
 }
 
 void Terminal::cmdTimer(const String& rest){
@@ -457,11 +462,46 @@ void Terminal::cmdSchedSet(const String& rest){
 }
 
 void Terminal::cmdTemp(){
-  uint8_t buf[4]; int len=_comm->readRAM(RAM_ADDR_AMBIENT_TEMP, buf);
-  if(len>=1){
-    float t=(float)buf[0]/2.0f;
-    _serial->printf("\r\nAmbient=%.2f C", t);
-  } else _serial->print("\r\nTemp read fail.");
+  uint8_t v;
+  if(_comm->readRAM(RAM_ADDR_AMBIENT_TEMP, v)) _serial->printf("\r\nAmbient=%.1f C", v/2.0f);
+  else _serial->print("\r\nTemp read fail.");
+}
+
+void Terminal::cmdComm(const String& arg){
+  if (arg.equalsIgnoreCase("debug on")){ _comm->setDebug(true); _serial->print("\r\nDebug de tramas ON."); return; }
+  if (arg.equalsIgnoreCase("debug off")){ _comm->setDebug(false); _serial->print("\r\nDebug de tramas OFF."); return; }
+  CommStats s=_comm->stats();
+  _serial->print("\r\n---- Enlace con la estufa ----");
+  _serial->printf("\r\nLecturas=%lu OK=%lu reintentos=%lu", (unsigned long)s.reads, (unsigned long)s.ok, (unsigned long)s.retries);
+  _serial->printf("\r\nSin respuesta=%lu checksum erróneo=%lu bytes extra=%lu", (unsigned long)s.timeouts, (unsigned long)s.badChecksum, (unsigned long)s.extraBytes);
+  _serial->printf("\r\nEscrituras=%lu", (unsigned long)s.writes);
+  if (s.lastOkMs) _serial->printf("\r\nÚltima lectura válida hace %lu s", (unsigned long)((millis()-s.lastOkMs)/1000UL));
+  else _serial->print("\r\nNunca ha habido una lectura válida.");
+  _serial->print("\r\nUso: comm | comm debug on|off");
+}
+
+// dump ram|ee [from] [to]: table of values, handy to find which address changes with the stove state
+void Terminal::cmdDump(const String& arg){
+  std::vector<String> t;
+  parseArgsQuoted(arg, t);
+  if (t.size()<1 || (t[0]!="ram" && t[0]!="ee")){
+    _serial->print("\r\nUsage: dump ram|ee [from] [to]   (hex o decimal, por defecto 0x00 0xFF)");
+    return;
+  }
+  bool ram=(t[0]=="ram");
+  int from=t.size()>1 ? (int)strtol(t[1].c_str(), nullptr, 0) : 0;
+  int to=t.size()>2 ? (int)strtol(t[2].c_str(), nullptr, 0) : 255;
+  if (from<0) from=0;
+  if (to>255) to=255;
+  _serial->printf("\r\nVolcado %s 0x%02X-0x%02X (--=sin respuesta)", ram?"RAM":"EEPROM", from, to);
+  for (int a=from; a<=to; a++){
+    if ((a-from)%16==0) _serial->printf("\r\n%02X:", a);
+    uint8_t v;
+    bool ok=ram ? _comm->readRAM((uint8_t)a, v) : _comm->readEEPROM((uint8_t)a, v);
+    if (ok) _serial->printf(" %02X", v); else _serial->print(" --");
+    delay(1);
+  }
+  _serial->print("\r\nHecho.");
 }
 
 void Terminal::cmdClear(){

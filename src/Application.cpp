@@ -42,6 +42,7 @@ void Application::initializeHardware() {
 void Application::initializeComponents() {
     initGlobals();
     
+    gController.setEventSink(Telemetry::pushEvent);
     gComm.begin(HW_RX_PIN_DEFAULT, HW_TX_PIN_DEFAULT, HW_EN_RX_PIN_DEFAULT);
     gController.begin(&gComm);
     gController.poll();

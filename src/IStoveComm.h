@@ -12,6 +12,21 @@
 #include <Arduino.h>
 
 /**
+ * @struct CommStats
+ * @brief Counters describing the health of the serial link
+ */
+struct CommStats {
+  uint32_t reads = 0;          ///< Read requests made
+  uint32_t ok = 0;             ///< Reads that returned a valid frame
+  uint32_t retries = 0;        ///< Extra attempts needed
+  uint32_t timeouts = 0;       ///< Attempts with no (or a partial) answer
+  uint32_t badChecksum = 0;    ///< Attempts with a corrupted answer
+  uint32_t extraBytes = 0;     ///< Frames received with leading garbage bytes
+  uint32_t writes = 0;         ///< Write frames sent
+  uint32_t lastOkMs = 0;       ///< millis() of the last valid read (0 = never)
+};
+
+/**
  * @class IStoveComm
  * @brief Abstract interface for stove communication
  * 
@@ -35,20 +50,20 @@ public:
   virtual void begin(int rxPin, int txPin, int enPin) = 0;
   
   /**
-   * @brief Read a byte from stove RAM
+   * @brief Read one byte from stove RAM
    * @param address RAM address to read (0x00-0xFF)
-   * @param buffer Pointer to buffer for storing the read byte
-   * @return Number of bytes successfully read (1 on success, 0 on failure)
+   * @param value receives the data byte (checksum already stripped and verified)
+   * @return true when a valid answer was received (after retries)
    */
-  virtual int readRAM(uint8_t address, uint8_t* buffer) = 0;
+  virtual bool readRAM(uint8_t address, uint8_t& value) = 0;
   
   /**
-   * @brief Read a byte from stove EEPROM
+   * @brief Read one byte from stove EEPROM
    * @param address EEPROM address to read (0x00-0xFF)
-   * @param buffer Pointer to buffer for storing the read byte
-   * @return Number of bytes successfully read (1 on success, 0 on failure)
+   * @param value receives the data byte
+   * @return true when a valid answer was received (after retries)
    */
-  virtual int readEEPROM(uint8_t address, uint8_t* buffer) = 0;
+  virtual bool readEEPROM(uint8_t address, uint8_t& value) = 0;
   
   /**
    * @brief Write a byte to stove RAM
@@ -69,4 +84,10 @@ public:
    * @return true if receiving is enabled, false otherwise
    */
   virtual bool isRXEnabled() = 0;
+
+  /** @brief Snapshot of the link counters */
+  virtual CommStats stats() = 0;
+
+  /** @brief Print every frame sent/received on the debug serial */
+  virtual void setDebug(bool on) = 0;
 };

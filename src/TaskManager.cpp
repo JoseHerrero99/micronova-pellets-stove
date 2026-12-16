@@ -25,29 +25,46 @@ void taskComm(void* param) {
         if (xQueueReceive(gCommandQueue, &cmd, portMAX_DELAY) == pdTRUE) {
             switch (cmd.type) {
                 case Command::START:
-                    gController.startStove();
-                    Telemetry::pushEvent("info", "Encendido solicitado");
+                    if (gController.startStove()) Telemetry::pushEvent("info", "Encendido confirmado");
                     break;
                     
                 case Command::SHUTDOWN: {
                     StoveStatus before = gController.getStatusSnapshot();
-                    bool ok = gController.requestShutdown();
-                    if (ok) {
-                        Telemetry::pushEvent("info", "Apagado en curso");
-                    } else if (gController.isAutoShutdownEnabled()) {
-                        char msg[96];
-                        snprintf(msg, sizeof(msg),
-                                 "Apagado denegado por seguridad: se apagara solo en %u min",
-                                 (unsigned)((before.msRemainingToAllowShutdown + 59999UL) / 60000UL));
-                        Telemetry::pushEvent("warn", msg);
-                    } else {
-                        Telemetry::pushEvent("warn", "Apagado denegado por seguridad");
+                    switch (gController.requestShutdown()) {
+                        case ShutdownResult::Ok:
+                            Telemetry::pushEvent("info", "Apagado en curso");
+                            break;
+                        case ShutdownResult::AlreadyOff:
+                            Telemetry::pushEvent("info", "La estufa ya está apagada o apagándose");
+                            break;
+                        case ShutdownResult::DeniedSafety:
+                            if (gController.isAutoShutdownEnabled()) {
+                                char msg[96];
+                                snprintf(msg, sizeof(msg),
+                                         "Apagado denegado por seguridad: se apagará solo en %u min",
+                                         (unsigned)((before.msRemainingToAllowShutdown + 59999UL) / 60000UL));
+                                Telemetry::pushEvent("warn", msg);
+                            } else {
+                                Telemetry::pushEvent("warn", "Apagado denegado por seguridad");
+                            }
+                            break;
+                        case ShutdownResult::NotConfirmed:
+                            break;  // the controller already reported it
                     }
                     break;
                 }
                 
                 case Command::SET_POWER:
-                    gController.setPowerLevel(cmd.power);
+                    switch (gController.setPowerLevel(cmd.power)) {
+                        case PowerResult::Deferred:
+                            Telemetry::pushEvent("info", "La potencia se aplicará cuando la estufa esté funcionando");
+                            break;
+                        case PowerResult::NotRunning:
+                            Telemetry::pushEvent("warn", "No se puede cambiar la potencia: la estufa no está en marcha");
+                            break;
+                        default:
+                            break;  // Ok / Failed: nothing more to say (failures are reported by the controller)
+                    }
                     break;
                     
                 case Command::SET_TIMER:
@@ -57,7 +74,7 @@ void taskComm(void* param) {
                         if (gController.isOn()) {
                             gController.setAutoShutdown(cmd.minutes);
                         } else {
-                            Telemetry::pushEvent("warn", "Temporizador ignorado: la estufa esta apagada");
+                            Telemetry::pushEvent("warn", "Temporizador ignorado: la estufa está apagada");
                         }
                     }
                     break;
@@ -81,33 +98,49 @@ void taskPoll(void* param) {
         gComm.simulateLoop();
 #endif
         gController.poll();
+
+        // Writes to the stove must come from the comm task only, so hand them over via the queue
+        if (gController.takeAutoShutdownDue()) {
+            Telemetry::pushEvent("info", "Temporizador cumplido: apagando la estufa");
+            cmdShutdown();
+        }
+        uint8_t pending = gController.takePendingPower();
+        if (pending) cmdSetPower(pending);
+
         vTaskDelay(pdMS_TO_TICKS(gController.isOn() ? POLL_INTERVAL_ON_MS : POLL_INTERVAL_OFF_MS));
     }
 }
 
+static void evaluateMinute(time_t when) {
+    struct tm info;
+    localtime_r(&when, &info);
+    uint8_t day = (info.tm_wday == 0) ? 7 : (uint8_t)info.tm_wday;
+    gScheduler.evaluate(day, info.tm_hour, info.tm_min, gController.isOn(),
+        [](uint8_t targetPower) {
+            cmdStart();
+            cmdSetPower(targetPower);
+            Telemetry::pushEvent("info", "Programación semanal: encendiendo");
+        }
+    );
+}
+
 void taskScheduler(void* param) {
-    uint32_t lastMinute = 0;
+    uint32_t lastKey = 0;  // wall-clock minute (minutes since epoch) evaluated last
     while (true) {
-        uint32_t cur = millis() / 60000UL;
         time_t now = time(nullptr);
         // Wait for NTP: before that the clock is 1970 and entries would fire at wrong times
-        if (cur != lastMinute && now > 1700000000) {
-            lastMinute = cur;
-            struct tm info;
-            localtime_r(&now, &info);
-            uint8_t day = (info.tm_wday == 0) ? 7 : (uint8_t)info.tm_wday;
-            uint8_t hour = info.tm_hour;
-            uint8_t minute = info.tm_min;
-            
-            gScheduler.evaluate(day, hour, minute, gController.isOn(),
-                [](uint8_t targetPower) {
-                    cmdStart();
-                    cmdSetPower(targetPower);
-                    Telemetry::pushEvent("info", "Programacion semanal: encendiendo");
-                }
-            );
+        if (now > 1700000000) {
+            uint32_t key = (uint32_t)(now / 60);
+            if (lastKey == 0) lastKey = key - 1;
+            if (key != lastKey) {
+                // Evaluate every minute boundary exactly once, including ones a busy loop
+                // iteration skipped; after a big clock jump (NTP) only the current minute counts
+                uint32_t from = (key - lastKey <= 3) ? lastKey + 1 : key;
+                for (uint32_t k = from; k <= key; k++) evaluateMinute((time_t)k * 60);
+                lastKey = key;
+            }
         }
-        vTaskDelay(pdMS_TO_TICKS(2000));
+        vTaskDelay(pdMS_TO_TICKS(1000));
     }
 }
 

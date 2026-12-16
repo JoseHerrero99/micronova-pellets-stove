@@ -24,6 +24,11 @@ body{
 body.st-work{--glow:#4a230a}
 body.st-warm{--glow:#3a1c0a}
 body.st-clean{--glow:#2c2418}
+body.st-alarm{--glow:#4a1212}
+body.st-alarm .state{color:var(--bad)}
+body.st-alarm .flame{filter:drop-shadow(0 0 22px rgba(255,93,93,.5))}
+body.st-alarm .flame .f1{fill:#ff5d5d;animation:none}
+body.st-alarm .flame .f2{fill:#ffb0b0;animation:none}
 main{max-width:560px;margin:0 auto;display:grid;gap:14px}
 header{display:flex;align-items:center;justify-content:space-between;gap:10px}
 header h1{font-size:1.05rem;font-weight:650;margin:0;letter-spacing:.2px}
@@ -330,7 +335,8 @@ async function setSchedEnable(on) {
 function stateClass(st) {
   if (st === 4) return 'st-work';
   if (st >= 1 && st <= 3) return 'st-warm';
-  if (st === 6) return 'st-clean';
+  if (st === 5 || st === 6) return 'st-clean';
+  if (st >= 8 && st <= 10) return 'st-alarm';
   return 'st-off';
 }
 function render() {
@@ -346,9 +352,13 @@ function render() {
   $('#temp').textContent = Number(S.temp).toFixed(1);
 
   let sub = '';
-  if (S.on && !S.canShutdown && S.safeOffInMin > 0) sub = `Apagado seguro disponible en ${S.safeOffInMin} min`;
+  if (S.comm === false) sub = 'Sin comunicación con la estufa: se muestran los últimos datos';
+  else if (S.alarm) sub = 'Revisa la estufa. Puedes apagarla desde aquí.';
+  else if (S.on && !S.canShutdown && S.safeOffInMin > 0) sub = `Apagado seguro disponible en ${S.safeOffInMin} min`;
   else if (S.on && S.timerMin > 0) sub = `Se apagará en ${fmtMin(S.timerMin)}`;
+  else if (S.state === 5) sub = 'Limpieza periódica del brasero';
   else if (S.state === 6) sub = 'Limpieza final del brasero';
+  else if (S.state === 7) sub = 'Temperatura alcanzada: en espera';
   $('#stateSub').textContent = sub || '\u00a0';
 
   const bp = $('#btnPower');

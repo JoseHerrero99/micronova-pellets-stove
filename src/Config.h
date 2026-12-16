@@ -91,32 +91,45 @@
 // IMPORTANT: These addresses are specific to this stove model and may differ
 // from other Micronova implementations (e.g., philibertc/micronova_controller).
 //
+// WIRE PROTOCOL (1200 baud, 8N2):
+// -------------------------------
+// Read : master sends [0x00|0x20, addr]; the stove answers 2 bytes [checksum, value]
+//        where checksum = (addr + value) & 0xFF for RAM reads. The first byte is
+//        NOT data: the "0x21" that used to be treated as the OFF state is just the
+//        checksum of reading address 0x21 with value 0.
+// Write: master sends [0x80|0xA0, addr, value, checksum] with
+//        checksum = (location + addr + value) & 0xFF. No answer.
+//
 // HOW THIS STOVE WORKS:
 // ---------------------
-// 1. Commands are sent by writing to RAM address 0x58 (RAM_ADDR_COMMAND)
+// 1. Commands are sent by writing to RAM address 0x58 (RAM_ADDR_COMMAND). They
+//    emulate the keys of the infrared remote.
 // 2. Power level feedback is read from RAM address 0xB9 (RAM_ADDR_POWER_FEEDBACK)
 // 3. State is read from RAM address 0x21 (RAM_ADDR_STATE)
-// 4. Temperature is read from RAM address 0x01 (RAM_ADDR_AMBIENT_TEMP)
+// 4. Temperature is read from RAM address 0x01 (RAM_ADDR_AMBIENT_TEMP), value / 2
 //
-// TESTED COMMAND VALUES (written to address 0x58):
+// COMMAND VALUES (written to address 0x58):
 // -------------------------------------------------
-// 0x54 - Power +        (Increase power level)
-// 0x50 - Power -        (Decrease power level)
-// 0x52 - Temperature +  (Increase set temperature - not used in this implementation)
-// 0x58 - Temperature -  (Decrease set temperature - not used in this implementation)
-// 0x5A - Power ON/OFF   (Toggle stove on/off state)
+// 0x50 - Power UP       (confirmed by eni23/micronova-controller and by this code)
+// 0x54 - Power DOWN
+// 0x52 - Temperature up   (not used)
+// 0x58 - Temperature down (not used)
+// 0x5A - Power ON/OFF   (must be "held": sent repeatedly for ~2 s to switch off)
+//
+// The first power key press only wakes the display up (it shows the current
+// level without changing it); the following ones change the level.
 //
 // DIFFERENCES FROM ORIGINAL PROJECT (philibertc/micronova_controller):
 // --------------------------------------------------------------------
 // - Original uses RAM address 0x34 for power feedback
 // - This stove uses RAM address 0xB9 for power feedback
 // - Command address (0x58) remains the same
-// - Command codes (0x54, 0x50, 0x5A) are identical
+// - Command codes are identical
 //
 // NOTE: If you have a different Micronova stove model, you may need to adjust:
 // - RAM_ADDR_POWER_FEEDBACK (try 0x34 if 0xB9 doesn't work)
 // - RAM_ADDR_STATE (try different addresses if 0x21 doesn't work)
-// - Use the terminal commands "ram <addr>" and "ee <addr>" to discover your values
+// - Use the terminal commands "ram <addr>", "ee <addr>" and "dump" to discover your values
 //
 // ============================================================================
 
@@ -151,18 +164,18 @@
 /** 
  * @brief Increase power level command
  * 
- * Write 0x54 to address 0x58 to increase power by one level (max 5).
+ * Write 0x50 to address 0x58 to increase power by one level (max 5).
  * The stove will acknowledge by updating RAM_ADDR_POWER_FEEDBACK (0xB9).
  */
-#define COMMAND_POWER_PLUS      0x54
+#define COMMAND_POWER_UP        0x50
 
 /** 
  * @brief Decrease power level command
  * 
- * Write 0x50 to address 0x58 to decrease power by one level (min 1).
+ * Write 0x54 to address 0x58 to decrease power by one level (min 1).
  * The stove will acknowledge by updating RAM_ADDR_POWER_FEEDBACK (0xB9).
  */
-#define COMMAND_POWER_MINUS     0x50
+#define COMMAND_POWER_DOWN      0x54
 
 /** 
  * @brief Shutdown/Power ON-OFF toggle command
@@ -177,8 +190,24 @@
 // #define COMMAND_TEMP_PLUS    0x52  ///< Increase set temperature
 // #define COMMAND_TEMP_MINUS   0x58  ///< Decrease set temperature
 
-/** @brief Stove state byte value when fully off */
-#define STOVE_STATE_OFF_BYTE    0x21
+/** @brief Value written to RAM_ADDR_STATE to start the stove */
+#define STOVE_STATE_TURN_ON     0x01
+
+// ============================================================================
+// SERIAL LINK QUALITY
+// ============================================================================
+
+/** @brief Maximum time to wait for the 2-byte answer of a read (ms) */
+#define STOVE_READ_TIMEOUT_MS    300
+
+/** @brief Attempts per read before giving up (noise / missed frames) */
+#define STOVE_READ_RETRIES       3
+
+/** @brief Validate the checksum of every answer (1 = yes). Disable only for debugging */
+#define STOVE_VERIFY_CHECKSUM    1
+
+/** @brief Consecutive failed polls before the link is reported as lost */
+#define STOVE_COMM_FAIL_THRESHOLD 3
 
 // ============================================================================
 // SAFETY AND TIMING PARAMETERS
@@ -213,8 +242,21 @@
 // POWER ADJUSTMENT PARAMETERS
 // ============================================================================
 
-/** @brief Delay between power adjustment steps (milliseconds) */
-#define POWER_STEP_DELAY_MS     3000
+/** @brief Delay between two key presses of a power adjustment (milliseconds) */
+#define POWER_PRESS_GAP_MS      600
+
+/** @brief Wait after the last key press before reading the level back (milliseconds) */
+#define POWER_SETTLE_MS         4000
+
+/** @brief Press/verify rounds before giving up on a power change */
+#define POWER_MAX_ROUNDS        3
+
+/** @brief A power request made while the stove is igniting is applied once it is working,
+ *         and dropped after this time (milliseconds) */
+#define POWER_PENDING_MAX_MS    (40UL * 60UL * 1000UL)
+
+/** @brief Time after START during which a power request is kept for later (milliseconds) */
+#define START_GRACE_MS          90000UL
 
 /** @brief Timeout for power adjustment completion (milliseconds) */
 #define POWER_ADJUST_TIMEOUT_MS 8000
@@ -244,10 +286,10 @@
 #define COMMAND_QUEUE_LEN 16
 
 // Task Stack Sizes (bytes)
-#define TASK_STACK_COMM     4096  ///< Communication task stack size
+#define TASK_STACK_COMM     6144  ///< Communication task stack size
 #define TASK_STACK_POLL     4096  ///< Polling task stack size
 #define TASK_STACK_SCHED    4096  ///< Scheduler task stack size
-#define TASK_STACK_CTRL     4096  ///< Controller task stack size
+#define TASK_STACK_CTRL     6144  ///< Terminal task stack size
 
 // Task Priorities (higher number = higher priority)
 #define TASK_PRIO_COMM      3  ///< Communication task priority
