@@ -100,6 +100,27 @@ void Application::run() {
             delay(300);
             ESP.restart();
         }
+
+        // Planned maintenance reboot for a device that has been up for weeks: only at night,
+        // with the stove off and nothing in progress (also resets heap fragmentation and the
+        // 49.7 day millis() wrap)
+        if (millis() > 21UL * 86400UL * 1000UL && !gController.isBusy() && !gWeb.updating()) {
+            time_t t = time(nullptr);
+            struct tm lt;
+            localtime_r(&t, &lt);
+            StoveStatus s = gController.getStatusSnapshot();
+            if (t > 1700000000 && lt.tm_hour == 3 && lt.tm_min >= 20 && lt.tm_min < 30 && s.state == STOVE_OFF && s.commOk) {
+                logf("[sys] reinicio de mantenimiento tras %lu dias", (unsigned long)(millis() / 86400000UL));
+                delay(300);
+                ESP.restart();
+            }
+        }
+        // Heap exhausted by fragmentation: restart when idle rather than fail unpredictably
+        if (ESP.getMaxAllocHeap() < 12000 && !gController.isBusy() && !gWeb.updating() && millis() > 120000) {
+            logf("[sys] memoria agotada (bloque max %u): reinicio", (unsigned)ESP.getMaxAllocHeap());
+            delay(300);
+            ESP.restart();
+        }
     }
     delay(5);
 }

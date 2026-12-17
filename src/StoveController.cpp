@@ -58,6 +58,14 @@ void StoveController::tickStats(){
     if (_lvlMs >= 1000){ _lvlSec[_lvlCur] += _lvlMs / 1000; _lvlMs %= 1000; _statsDirty = true; }
   }
   _lastStatsTickMs = now;
+
+  // A stove left on for weeks must not make "time on" wrap around (49.7 days) and re-arm the
+  // 10 minute shutdown protection: keep the elapsed time saturated at one day
+  if (_isOn){
+    xSemaphoreTake(_stateMutex, portMAX_DELAY);
+    if (now - _onStartMillis > 86400000UL) _onStartMillis = now - 86400000UL;
+    xSemaphoreGive(_stateMutex);
+  }
   if (_onMs >= 1000){
     _onSeconds += _onMs / 1000;
     _onMs %= 1000;
@@ -453,7 +461,7 @@ bool StoveController::scheduleEarliestSafeShutdown(uint32_t remainingMs){
   if (remainingMs == 0) return false;
   uint32_t newDeadline = millis() + remainingMs;
 
-  if (_autoShutdownEnabled && newDeadline >= _autoShutdownDeadlineMs) return true;
+  if (_autoShutdownEnabled && (int32_t)(newDeadline - _autoShutdownDeadlineMs) >= 0) return true;  // wrap-safe
 
   _autoShutdownEnabled = true;
   _autoShutdownDeadlineMs = newDeadline;
@@ -635,7 +643,7 @@ uint32_t StoveController::setAutoShutdown(uint32_t minutes){
   if (requestedMs < safetyRemainingMs){
     requestedMs = safetyRemainingMs;
     minutes = (requestedMs + 59999UL)/60000UL;
-    logf("Auto-shutdown adjusted to remaining safety minimum (%u ms â‰ˆ %u min).",
+    logf("Auto-shutdown adjusted to remaining safety minimum (%u ms ~ %u min).",
          (unsigned)safetyRemainingMs, (unsigned)minutes);
   }
 
