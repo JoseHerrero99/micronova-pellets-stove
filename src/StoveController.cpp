@@ -27,6 +27,7 @@ void StoveController::begin(IStoveComm* comm){
     if (d >= 1 && d <= 5) _desiredPower = d;
     _onSeconds = p.getUInt("onSec", 0);
     _starts = p.getUInt("starts", 0);
+    if (p.getBytesLength("lvl") == sizeof(_lvlSec)) p.getBytes("lvl", _lvlSec, sizeof(_lvlSec));
     p.end();
   }
   logInfo("StoveController ready.");
@@ -37,6 +38,7 @@ void StoveController::saveStats(){
   if (p.begin("stove", false)){
     p.putUInt("onSec", _onSeconds);
     p.putUInt("starts", _starts);
+    p.putBytes("lvl", _lvlSec, sizeof(_lvlSec));
     p.end();
   }
   _statsDirty = false;
@@ -46,7 +48,15 @@ void StoveController::saveStats(){
 // Accumulates the time the stove is on (called once per poll) and persists it every 10 minutes
 void StoveController::tickStats(){
   uint32_t now = millis();
-  if (_lastStatsTickMs && _isOn) _onMs += now - _lastStatsTickMs;
+  uint32_t dt = _lastStatsTickMs ? now - _lastStatsTickMs : 0;
+  if (dt && _isOn) _onMs += dt;
+  // Per-level burning time (pellet estimate): only while the stove is really burning
+  if (dt && (_currentState == STOVE_WORKING || _currentState == STOVE_BRAZIER_CLEAN || _currentState == STOVE_STANDBY)){
+    uint8_t idx = (_physicalPower >= 1 && _physicalPower <= 5) ? _physicalPower - 1 : 0;
+    if (idx != _lvlCur){ _lvlSec[_lvlCur] += _lvlMs / 1000; _lvlMs = 0; _lvlCur = idx; }
+    _lvlMs += dt;
+    if (_lvlMs >= 1000){ _lvlSec[_lvlCur] += _lvlMs / 1000; _lvlMs %= 1000; _statsDirty = true; }
+  }
   _lastStatsTickMs = now;
   if (_onMs >= 1000){
     _onSeconds += _onMs / 1000;
@@ -211,6 +221,7 @@ void StoveController::applyRawState(uint8_t raw){
       _autoShutdownEnabled = false;
       _autoShutdownMinutes = 0;
       _autoShutdownDeadlineMs = 0;
+      _offAtTemp = 0;
     } else if (!_isOn){
       _isOn = true;
       if (wasOff){ _starts++; _statsDirty = true; }  // a real start, not just noticing a running stove after a reboot
@@ -288,6 +299,68 @@ void StoveController::poll(){
 // Start / shutdown
 // ---------------------------------------------------------------------------
 
+bool StoveController::takeOffAtDue(){
+  if (!_offAtTemp || !_isOn) return false;
+  StoveStatus s = getStatusSnapshot();
+  if (!s.commOk || s.state != STOVE_WORKING || s.ambientTemp < (float)_offAtTemp || !s.canShutdown) return false;
+  _offAtTemp = 0;
+  return true;
+}
+
+bool StoveController::stoveAction(StoveAction a){
+  if (!_comm || _shutdownInProgress || _startInProgress) return false;
+  if (!refreshState()){ emit("warn", "No se puede leer el estado de la estufa"); return false; }
+  StoveRunState st = getStatusSnapshot().state;
+
+  uint8_t value;
+  StoveRunState want;
+  switch (a){
+    case StoveAction::CleanNow:
+      if (st == STOVE_OFF || st == STOVE_FINAL_CLEAN){ emit("info", "La estufa ya está apagada o en limpieza final"); return false; }
+      value = 6; want = STOVE_FINAL_CLEAN;
+      break;
+    case StoveAction::Restart:
+      if (st != STOVE_FINAL_CLEAN){ emit("warn", "Solo se puede reencender durante la limpieza final"); return false; }
+      value = STOVE_STATE_TURN_ON; want = STOVE_STARTING;
+      break;
+    default:
+      return false;
+  }
+
+  _shutdownInProgress = true;  // keeps the poll task and power/target changes away
+  waitMenuClosed();
+  bool ok = false;
+  for (int attempt = 0; attempt < 3 && !ok; attempt++){
+    _comm->writeRAM(RAM_ADDR_STATE, value);
+    for (int w = 0; w < 8 && !ok; w++){
+      vTaskDelay(pdMS_TO_TICKS(1000));
+      if (refreshState()){
+        StoveRunState now = getStatusSnapshot().state;
+        // Restarting goes through "starting" and then "loading pellets"
+        ok = (now == want) || (a == StoveAction::Restart && (now == STOVE_STARTING || now == STOVE_LOADING_PELLET));
+      }
+    }
+  }
+  _shutdownInProgress = false;
+
+  if (!ok){
+    emit("warn", "La estufa no ha aceptado la orden");
+    return false;
+  }
+  if (a == StoveAction::Restart){
+    _onStartMillis = millis();
+    _startRequested = true;
+    _startRequestedMs = millis();
+    if (_desiredPower){ _pendingPower = _desiredPower; _pendingSince = millis(); }
+    emit("info", "Reencendiendo durante la limpieza final");
+  } else {
+    disableAutoShutdown();
+    _offAtTemp = 0;
+    emit("info", "Limpieza final iniciada");
+  }
+  return true;
+}
+
 bool StoveController::startStove(){
   if (!_comm) return false;
   _startInProgress = true;
@@ -350,6 +423,7 @@ ShutdownResult StoveController::requestShutdown(){
   }
 
   _shutdownInProgress = true;
+  waitMenuClosed();  // the held ON/OFF key must not land inside a SET menu
   // The ON/OFF key must be "held": many consecutive presses, like a long press on the remote
   for (int i = 0; i < REPEAT_TIMES_FOR_POWER_OFF; i++){
     _comm->writeRAM(RAM_ADDR_COMMAND, COMMAND_SHUTDOWN_STEP);
@@ -457,6 +531,7 @@ bool StoveController::isPowerAdjustInProgress() const{ return _powerAdjustInProg
 bool StoveController::applyTargetPower(uint8_t target, int maxRounds, bool quiet){
   if (!_comm || _shutdownInProgress) return false;
   _powerAdjustInProgress = true;
+  waitMenuClosed();  // e.g. the thermostat menu opened by a target change just before
 
   uint8_t cur;
   bool ok = waitPowerValid(cur, POWER_VALID_TIMEOUT_MS);  // a previous key press may still have the menu text on screen

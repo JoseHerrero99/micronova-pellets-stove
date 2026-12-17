@@ -71,3 +71,13 @@ bool cmdSetTarget(uint8_t degrees) {
     Command c; c.type = Command::SET_TARGET; c.targetRaw = degrees;
     return sendCommand(c);
 }
+
+bool cmdStoveAction(uint8_t action) {
+    Command c; c.type = Command::STOVE_ACT; c.action = action;
+    return sendCommand(c);
+}
+
+bool cmdSetOffAt(uint8_t degrees) {
+    Command c; c.type = Command::SET_OFFAT; c.targetRaw = degrees;
+    return sendCommand(c);
+}

@@ -45,8 +45,29 @@ RemoteResult handleRemoteCommand(const String& name, const String& payload) {
     } else if (!parseBool(p, on)) {
       return RemoteResult::Invalid;
     }
-    if (on == gController.isOn()) return RemoteResult::Noop;
+    if (on == gController.isOn()) {
+      // Light again while the stove is still in its final cleaning cycle
+      if (on && gController.getStatusSnapshot().state == STOVE_FINAL_CLEAN) return fromQueue(cmdStoveAction(3));
+      return RemoteResult::Noop;
+    }
     return fromQueue(on ? cmdStart(level, timer) : cmdShutdown());
+  }
+
+  if (name == "stove") {
+    // Advanced: clean = jump to final cleaning now, restart = light again during final cleaning
+    String s = payload;
+    s.trim();
+    s.toLowerCase();
+    if (s == "clean") return fromQueue(cmdStoveAction(1));
+    if (s == "restart") return fromQueue(cmdStoveAction(3));
+    return RemoteResult::Invalid;
+  }
+
+  if (name == "offat") {
+    // Switch off when the room reaches this temperature (whole degrees), 0 cancels
+    long t;
+    if (!parseNumber(payload, t) || t < 0 || t > 40 || (t > 0 && t < 7)) return RemoteResult::Invalid;
+    return fromQueue(cmdSetOffAt((uint8_t)t));
   }
 
   if (name == "level") {

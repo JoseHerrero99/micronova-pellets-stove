@@ -36,8 +36,9 @@
  */
 struct Command {
   /** @brief Command type enumeration */
-  enum Type { START, SHUTDOWN, SET_POWER, SET_TIMER, SCHED_APPLY, SCHED_ENABLE, SET_TARGET } type = START;
+  enum Type { START, SHUTDOWN, SET_POWER, SET_TIMER, SCHED_APPLY, SCHED_ENABLE, SET_TARGET, STOVE_ACT, SET_OFFAT } type = START;
   
+  uint8_t action = 0;       ///< StoveController::StoveAction for STOVE_ACT
   uint8_t power = 0;        ///< Power level (1-5) for SET_POWER command
   uint32_t minutes = 0;     ///< Timer duration in minutes for SET_TIMER command
   size_t schedIndex = 0;    ///< Schedule entry index for SCHED_APPLY command
@@ -96,3 +97,5 @@ bool cmdSetTimer(uint32_t minutes);
 bool cmdSchedEnable(bool enabled);
 bool cmdSchedApply(size_t idx, bool active, uint8_t day, uint8_t hour, uint8_t minute, uint8_t power, uint16_t duration = 0);
 bool cmdSetTarget(uint8_t degrees);
+bool cmdStoveAction(uint8_t action);
+bool cmdSetOffAt(uint8_t degrees);

@@ -88,6 +88,22 @@ void taskComm(void* param) {
                     gController.setTargetTemp(cmd.targetRaw);
                     break;
 
+                case Command::STOVE_ACT:
+                    gController.stoveAction((StoveController::StoveAction)cmd.action);
+                    break;
+
+                case Command::SET_OFFAT:
+                    if (cmd.targetRaw && !gController.isOn()) {
+                        Telemetry::pushEvent("warn", "«Apagar al llegar a X °C» ignorado: la estufa está apagada");
+                    } else {
+                        gController.setOffAtTemp(cmd.targetRaw);
+                        char msg[80];
+                        if (cmd.targetRaw) snprintf(msg, sizeof(msg), "Se apagará al llegar a %u °C", cmd.targetRaw);
+                        else snprintf(msg, sizeof(msg), "Apagado por temperatura cancelado");
+                        Telemetry::pushEvent("info", msg);
+                    }
+                    break;
+
                 case Command::SCHED_ENABLE:
                     gScheduler.setGlobalEnabled(cmd.schedActive);
                     break;
@@ -110,6 +126,10 @@ void taskPoll(void* param) {
         }
         uint8_t pending = gController.takePendingPower();
         if (pending) cmdSetPower(pending);
+        if (gController.takeOffAtDue()) {
+            Telemetry::pushEvent("info", "Temperatura alcanzada: apagando la estufa");
+            cmdShutdown();
+        }
 
         vTaskDelay(pdMS_TO_TICKS(gController.isOn() ? POLL_INTERVAL_ON_MS : POLL_INTERVAL_OFF_MS));
     }

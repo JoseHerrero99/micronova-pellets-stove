@@ -145,7 +145,7 @@ void WebUI::begin() {
     scheduleRestart(500);
   });
 
-  static const char* const cmds[] = {"power", "level", "timer", "target", "sched/enable", "sched/entry"};
+  static const char* const cmds[] = {"power", "level", "timer", "target", "stove", "offat", "sched/enable", "sched/entry"};
   for (const char* name : cmds) {
     String n(name);
     _srv.on(String("/api/set/") + n, HTTP_POST, [this, n]() { handleCommand(n); });

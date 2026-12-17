@@ -122,6 +122,7 @@ String stateJson(bool stableOnly) {
   doc["display"] = gController.displayText();
   doc["desiredPower"] = gController.desiredPower();
   doc["target"] = gController.targetTemp();
+  doc["offAt"] = gController.offAtTemp();
   doc["comm"] = s.commOk;
   doc["on"] = gController.isOn();
   doc["power"] = s.powerLevel;
@@ -140,6 +141,8 @@ String stateJson(bool stableOnly) {
     doc["clock"] = (uint32_t)nowEpoch();
     doc["heap"] = ESP.getFreeHeap();
     doc["fan"] = gController.fanRpm();
+    JsonArray lh = doc["lvlH"].to<JsonArray>();
+    for (uint8_t i = 0; i < 5; i++) lh.add(serialized(String(gController.levelHours(i), 2)));
     doc["onHours"] = serialized(String(gController.onHours(), 1));
     doc["starts"] = gController.starts();
   }

@@ -34,6 +34,10 @@
 - ✅ **Encendido/Apagado Inteligente** - Con protección de tiempo mínimo de funcionamiento
 - ✅ **Ajuste de Potencia** - 5 niveles, se puede cambiar con la estufa **apagada o encendida**, verificado leyendo el nivel real
 - 🌡️ **Termostato** - Temperatura objetivo (7–40 °C) ajustable desde el panel o Home Assistant, también con la estufa apagada
+- 🎬 **Escenas** - Un toque aplica potencia + apagado automático (+ temperatura): «Rápida», «Confort», «Noche» y la tuya
+- 🛑 **Apagar al llegar a X °C** - Apagado por temperatura ambiente además del temporizador
+- 🧹 **Control avanzado** - «Limpieza final ahora» (sin esperar los 10 min de seguridad) y «Reencender ya» durante la limpieza final
+- 🔥 **Consumo estimado de pellets** - Cuenta las horas en cada nivel de potencia y estima kilos y sacos (ajustable)
 - 📈 **Panel completo** - Gráfica de 6 h con la línea del objetivo, texto del display de la estufa, ventilador, horas de uso, nº de encendidos y actividad reciente
 
 ### Automatización Avanzada
@@ -175,6 +179,8 @@ Starlink usa CGNAT, así que no se pueden abrir puertos. En lugar de eso, el ESP
 | `<base>/set/level` | → ESP32 | `1`..`5` |
 | `<base>/set/timer` | → ESP32 | minutos (`0` cancela) |
 | `<base>/set/target` | → ESP32 | temperatura objetivo en °C enteros (`7`..`40`) |
+| `<base>/set/offat` | → ESP32 | apagar al llegar a X °C de ambiente (`0` cancela) |
+| `<base>/set/stove` | → ESP32 | `clean` (limpieza final ya) / `restart` (reencender durante la limpieza final) |
 | `<base>/set/sched/enable` | → ESP32 | `ON` / `OFF` |
 | `<base>/set/sched/entry` | → ESP32 | `{"i":0,"active":true,"day":1,"hour":7,"minute":30,"power":3,"duration":120}` (`duration` en minutos, `0` = sin apagado) |
 
@@ -345,6 +351,8 @@ Encender se hace escribiendo `0x01` en la dirección de estado `0x21`.
 
 El apagado también se verifica (la estufa debe pasar a «Limpieza final») y no se reintenta solo, porque la tecla es un interruptor y una segunda pulsación podría volver a encenderla.
 
+**Estado escrito directamente (medido):** escribir `6` en `0x21` salta a «Limpieza final» en cualquier momento (también antes de los 10 min de seguridad) y escribir `1` durante la limpieza final reenciende. En cambio la limpieza final **no se puede acortar**: escribir `0`, escribirlo en ráfaga o mantener la tecla ON/OFF no la corta (la tecla la reenciende); termina cuando la estufa se enfría. En una estufa que nunca llegó a encenderse acaba en segundos.
+
 #### Mapear tu estufa
 
 Para descubrir direcciones o estados de tu modelo, deja la estufa en un estado concreto y haz `dump ram` (≈40 s). Repite en otro estado y compara las tablas: las direcciones que cambian son las interesantes (`dump ee` hace lo mismo con la EEPROM). Con `comm debug on` ves las tramas crudas.
@@ -395,6 +403,10 @@ Por favor, **mantén esta nota y el copyright**.
 - ✅ **Smart On/Off Control** - With minimum runtime protection
 - ✅ **Power Adjustment** - 5 levels, changeable with the stove **off or on**, verified by reading the real level
 - 🌡️ **Thermostat** - Target temperature (7–40 °C) from the dashboard or Home Assistant, also while the stove is off
+- 🎬 **Scenes** - One tap applies power + auto-off (+ temperature): "Quick", "Comfort", "Night" and your own
+- 🛑 **Switch off at X °C** - Switch off by room temperature on top of the timer
+- 🧹 **Advanced control** - "Final cleaning now" (without waiting for the 10 min safety time) and "Restart now" during final cleaning
+- 🔥 **Estimated pellet use** - Counts the hours at each power level and estimates kilos and bags (adjustable)
 - 📈 **Full dashboard** - 6 h chart with the target line, the stove's own display text, fan, hours of use, start count and recent activity
 
 ### Advanced Automation
@@ -536,6 +548,8 @@ Starlink uses CGNAT, so ports cannot be opened. Instead the ESP32 makes an *outb
 | `<base>/set/level` | → ESP32 | `1`..`5` |
 | `<base>/set/timer` | → ESP32 | minutes (`0` cancels) |
 | `<base>/set/target` | → ESP32 | target temperature in whole °C (`7`..`40`) |
+| `<base>/set/offat` | → ESP32 | switch off when the room reaches X °C (`0` cancels) |
+| `<base>/set/stove` | → ESP32 | `clean` (final cleaning now) / `restart` (light again during final cleaning) |
 | `<base>/set/sched/enable` | → ESP32 | `ON` / `OFF` |
 | `<base>/set/sched/entry` | → ESP32 | `{"i":0,"active":true,"day":1,"hour":7,"minute":30,"power":3,"duration":120}` (`duration` in minutes, `0` = no auto-off) |
 
@@ -705,6 +719,8 @@ The stove is started by writing `0x01` to the state address `0x21`.
 **Target temperature:** stored in EEPROM `0x7D` in whole °C (7–40, wrapping from 40 to 7). Same menu mechanism (first press opens, the next ones move ±1 °C), but the EEPROM is only updated when the menu closes (~9 s after the last key), so the firmware waits before verifying and takes the shorter direction using the wrap-around. A start is never sent while a menu is open.
 
 Shutdown is verified too (the stove must enter "Final cleaning") and is never retried automatically, because the key is a toggle and a second press could switch the stove back on.
+
+**Writing the state directly (measured):** writing `6` to `0x21` jumps to "Final cleaning" at any time (also before the 10 min safety time) and writing `1` during final cleaning lights the stove again. The final cleaning itself **cannot be cut short**: writing `0`, in a burst, or holding ON/OFF does not end it (the key restarts the stove); it ends when the stove has cooled down. On a stove that never got lit it finishes within seconds.
 
 #### Mapping your stove
 

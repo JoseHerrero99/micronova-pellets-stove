@@ -174,6 +174,26 @@ public:
   float onHours() const { return (_onSeconds + _onMs / 1000UL) / 3600.0f; }
   uint32_t starts() const { return _starts; }
 
+  /** @brief Hours spent in each power level (index 0 = level 1) while burning, for a pellet estimate */
+  float levelHours(uint8_t idx) const { return idx < 5 ? (_lvlSec[idx] + (idx == _lvlCur ? _lvlMs / 1000UL : 0)) / 3600.0f : 0.0f; }
+
+  /** @brief "Switch off when the room reaches X C" (0 = disabled). RAM only, cleared once it fires. */
+  void setOffAtTemp(uint8_t c){ _offAtTemp = c; }
+  uint8_t offAtTemp() const { return _offAtTemp; }
+  /** @brief true once when the room temperature reached the "switch off at" value and a shutdown is allowed */
+  bool takeOffAtDue();
+
+  /** @brief Things the stove's own remote cannot do */
+  enum class StoveAction : uint8_t { CleanNow = 1, Restart = 3 };
+  /**
+   * @brief Jump to final cleaning at any time (CleanNow) or light again during the final
+   *        cleaning (Restart), by writing the state register and verifying it. Measured on the
+   *        real stove: both work, but the final cleaning cannot be cut short (writing 0 or
+   *        holding ON/OFF is ignored / restarts), it ends when the stove has cooled down.
+   * @return true when the stove reached the requested state
+   */
+  bool stoveAction(StoveAction a);
+
   /**
    * @brief Get a power request that was deferred until the stove is working
    * @return level to apply now, or 0 if none (poll task calls this and queues it)
@@ -270,6 +290,10 @@ private:
   uint32_t _lastStatsTickMs = 0;
   uint32_t _lastStatsSaveMs = 0;
   bool _statsDirty = false;
+  uint32_t _lvlSec[5] = {0, 0, 0, 0, 0};
+  uint32_t _lvlMs = 0;
+  uint8_t _lvlCur = 0;
+  uint8_t _offAtTemp = 0;
 
   // Power handling
   uint8_t _pendingPower = 0;
