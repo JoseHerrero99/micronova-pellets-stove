@@ -349,6 +349,8 @@ footer{text-align:center;color:var(--mut);font-size:.75rem;padding:6px}
   <input type="text" id="mHost" placeholder="xxxx.s1.eu.hivemq.cloud" autocapitalize="off" autocorrect="off" spellcheck="false">
   <label class="f">Puerto WebSocket</label>
   <input type="number" id="mPort" value="8884">
+  <label class="f">Ruta WebSocket</label>
+  <input type="text" id="mPath" value="/mqtt" autocapitalize="off" autocorrect="off" spellcheck="false">
   <label class="f">Usuario</label>
   <input type="text" id="mUser" autocapitalize="off" autocorrect="off" spellcheck="false">
   <label class="f">Contraseña</label>
@@ -888,7 +890,7 @@ const Mqtt = {
       await new Promise((ok, ko) => { const s = document.createElement('script'); s.src = 'vendor/mqtt.min.js'; s.onload = ok; s.onerror = () => ko(new Error('no se pudo cargar mqtt.js')); document.head.appendChild(s); });
     }
     if (this.client) this.client.end(true);
-    const url = `wss://${cfg.host}:${cfg.port}/mqtt`;
+    const url = `wss://${cfg.host}:${cfg.port}${cfg.path || '/mqtt'}`;
     const c = this.client = mqtt.connect(url, {
       username: cfg.user, password: cfg.pass, clientId: 'web-' + Math.random().toString(16).slice(2, 10),
       reconnectPeriod: 3000, keepalive: 30, connectTimeout: 10000, clean: true,
@@ -993,12 +995,13 @@ $('#eSave').onclick = saveEditor;
 
 function openMqttDialog() {
   const c = Mqtt.cfg || Mqtt.load() || {};
-  $('#mHost').value = c.host || ''; $('#mPort').value = c.port || 8884; $('#mUser').value = c.user || '';
+  $('#mHost').value = c.host || ''; $('#mPort').value = c.port || 8884; $('#mPath').value = c.path || '/mqtt'; $('#mUser').value = c.user || '';
   $('#mPass').value = c.pass || ''; $('#mBase').value = c.base || ''; $('#mErr').textContent = '';
   $('#dlgMqtt').showModal();
 }
 $('#mSave').onclick = () => {
   const cfg = { host: $('#mHost').value.trim().replace(/^wss?:\/\//, '').replace(/[:\/].*$/, ''), port: +$('#mPort').value || 8884,
+    path: '/' + ($('#mPath').value.trim().replace(/^\/+/, '') || 'mqtt'),
     user: $('#mUser').value.trim(), pass: $('#mPass').value, base: $('#mBase').value.trim().replace(/\/+$/, '') };
   if (!cfg.host || !cfg.base) { $('#mErr').textContent = 'Servidor y topic base son obligatorios.'; return; }
   localStorage.setItem('mqttcfg', JSON.stringify(cfg));

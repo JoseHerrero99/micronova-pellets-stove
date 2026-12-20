@@ -165,6 +165,22 @@ Starlink usa CGNAT, así que no se pueden abrir puertos. En lugar de eso, el ESP
 
 > **Seguridad**: cualquiera con credenciales del broker puede encender la estufa. Usa contraseñas fuertes y, si tu plan lo permite, limita al usuario del panel a publicar en `<base>/set/#` y leer el resto. El ESP32 ignora los mensajes retenidos en `set/*` para que un comando antiguo no vuelva a encender la estufa tras una reconexión, y se mantiene la protección de tiempo mínimo de encendido.
 
+#### Alternativa sin nube: Mosquitto de Home Assistant + Cloudflare Tunnel
+
+HiveMQ Cloud Serverless se retira el 31/12/2026. Alternativa propia y gratuita (salvo el dominio, ~5-10 €/año):
+
+```
+ ESP32 ──MQTT 1883 (LAN)──► Mosquitto (add-on de HA)
+                               ▲ ws://core-mosquitto:1884
+                         cloudflared (add-on de HA) ──saliente──► Cloudflare ◄──WSS 443── Panel web
+```
+
+1. **Mosquitto** (add-on oficial): crea usuarios `estufa-esp32` y `panel` (Ajustes → Personas → Usuarios, o en la config del add-on). El add-on ya expone MQTT en `1883` y WebSocket en `1884`.
+2. **ESP32**: en `/setup` pon la IP del Home Assistant, puerto `1883` y el usuario/clave del ESP32. No sale a Internet: sigue funcionando aunque se caiga la conexión.
+3. **Túnel**: añade el dominio a Cloudflare (gratis), crea un túnel en *Zero Trust → Networks → Tunnels*, copia el token en el add-on **Cloudflared** y añade un *Public Hostname* `mqtt.tudominio.com` → servicio `HTTP` `core-mosquitto:1884`. Funciona detrás de Starlink (CGNAT) porque la conexión es saliente, sin VPN y sin abrir puertos.
+4. **Panel web**: servidor `mqtt.tudominio.com`, puerto `443`, ruta `/mqtt`, usuario `panel`.
+5. **Seguridad**: restringe al usuario `panel` con un ACL de Mosquitto (`/share/mosquitto/acl.conf`): `user panel` / `topic read micronova/<id>/#` / `topic write micronova/<id>/set/#`.
+
 ### Topics MQTT
 
 | Topic | Dirección | Contenido |
