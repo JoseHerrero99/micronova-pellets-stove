@@ -798,7 +798,7 @@ function pushHist(temp, on) {
   if (last && now - last[0] < 55000) return;
   HIST.push([now, temp, on]);
   HIST = HIST.filter(p => now - p[0] <= HIST_MS);
-  if (mode === 'mqtt') { try { localStorage.setItem('hist', JSON.stringify(HIST)); } catch {} }
+  if (mode !== 'local') { try { localStorage.setItem('hist', JSON.stringify(HIST)); } catch {} }
 }
 function loadHist() {
   try { HIST = (JSON.parse(localStorage.getItem('hist')) || []).filter(p => Date.now() - p[0] <= HIST_MS); } catch { HIST = []; }
@@ -921,6 +921,101 @@ const Mqtt = {
   },
 };
 
+/* Same panel, served by Home Assistant itself (/local/estufa/): talks to the stove through Home Assistant's
+   WebSocket API (MQTT subscribe/publish), signing in with Home Assistant's own login. */
+const Ha = {
+  base: localStorage.getItem('habase') || 'micronova/23d0a4',
+  ws: null, id: 0, subs: {}, pend: {}, retry: 0, ping: null,
+  cid() { return location.origin + '/'; },
+  loadTok() { try { return JSON.parse(localStorage.getItem('hatok')); } catch { return null; } },
+  saveTok(t) { localStorage.setItem('hatok', JSON.stringify(t)); },
+  login() {
+    const st = Math.random().toString(36).slice(2);
+    sessionStorage.setItem('hastate', st);
+    location.href = `${location.origin}/auth/authorize?client_id=${encodeURIComponent(this.cid())}&redirect_uri=${encodeURIComponent(location.origin + location.pathname)}&state=${st}`;
+  },
+  logout() { localStorage.removeItem('hatok'); location.reload(); },
+  async tokenReq(p) {
+    const r = await fetch(location.origin + '/auth/token', { method: 'POST', headers: { 'Content-Type': 'application/x-www-form-urlencoded' }, body: new URLSearchParams({ ...p, client_id: this.cid() }) });
+    if (!r.ok) throw new Error('auth ' + r.status);
+    return r.json();
+  },
+  async access() {
+    let t = this.loadTok();
+    if (!t) return null;
+    if (Date.now() > t.exp - 60000) {
+      try {
+        const n = await this.tokenReq({ grant_type: 'refresh_token', refresh_token: t.refresh });
+        t = { access: n.access_token, refresh: t.refresh, exp: Date.now() + n.expires_in * 1000 };
+        this.saveTok(t);
+      } catch { localStorage.removeItem('hatok'); return null; }
+    }
+    return t.access;
+  },
+  async start() {
+    setLink('wait', 'conectando…');
+    const q = new URLSearchParams(location.search);
+    if (q.get('code')) {
+      if (q.get('state') !== sessionStorage.getItem('hastate')) { history.replaceState(null, '', location.pathname); this.login(); return; }
+      const n = await this.tokenReq({ grant_type: 'authorization_code', code: q.get('code') });
+      this.saveTok({ access: n.access_token, refresh: n.refresh_token, exp: Date.now() + n.expires_in * 1000 });
+      history.replaceState(null, '', location.pathname);
+    }
+    if (!this.loadTok()) { setLink('bad', 'sin sesión'); this.login(); return; }
+    this.connect();
+  },
+  async connect() {
+    const tok = await this.access();
+    if (!tok) { this.login(); return; }
+    const ws = this.ws = new WebSocket((location.protocol === 'https:' ? 'wss://' : 'ws://') + location.host + '/api/websocket');
+    ws.onmessage = ev => this.onMsg(JSON.parse(ev.data), tok);
+    ws.onclose = () => {
+      clearInterval(this.ping);
+      if (this.ws !== ws) return;
+      setLink('bad', 'sin enlace');
+      Object.values(this.pend).forEach(p => p.ko(new Error('conexión cerrada')));
+      this.pend = {};
+      setTimeout(() => this.connect(), Math.min(30000, 2000 * ++this.retry));
+    };
+    ws.onerror = () => {};
+  },
+  tx(m) { m.id = ++this.id; this.ws.send(JSON.stringify(m)); return m.id; },
+  onMsg(m, tok) {
+    const b = this.base;
+    if (m.type === 'auth_required') this.ws.send(JSON.stringify({ type: 'auth', access_token: tok }));
+    else if (m.type === 'auth_invalid') { localStorage.removeItem('hatok'); this.login(); }
+    else if (m.type === 'auth_ok') {
+      this.retry = 0; this.subs = {};
+      setLink('ok', 'remoto');
+      for (const t of ['state', 'schedule', 'availability', 'event', 'events', 'hist']) this.subs[this.tx({ type: 'mqtt/subscribe', topic: b + '/' + t })] = b + '/' + t;
+      clearInterval(this.ping);
+      this.ping = setInterval(() => { if (this.ws.readyState === 1) this.tx({ type: 'ping' }); }, 25000);
+    } else if (m.type === 'result') {
+      const p = this.pend[m.id];
+      if (p) { delete this.pend[m.id]; m.success ? p.ok() : p.ko(new Error((m.error && m.error.message) || 'rechazado')); }
+      else if (!m.success && this.subs[m.id]) toast('Home Assistant no deja leer MQTT: hace falta un usuario administrador', 'warn');
+    } else if (m.type === 'event' && this.subs[m.id]) {
+      const t = this.subs[m.id], txt = m.event.payload;
+      try {
+        if (t === b + '/state') onState(JSON.parse(txt));
+        else if (t === b + '/schedule') onSchedule(JSON.parse(txt));
+        else if (t === b + '/availability') { devOnline = txt === 'online'; render(); }
+        else if (t === b + '/events') onEvents(JSON.parse(txt));
+        else if (t === b + '/hist') onHistTopic(JSON.parse(txt));
+        else if (t === b + '/event') { const e = JSON.parse(txt); if (e.msg) toast(e.msg, e.level); lastEvent = e.id; }
+      } catch (e) { console.warn('mensaje inválido', t, e); }
+    }
+  },
+  async send(cmd, payload) {
+    if (!this.ws || this.ws.readyState !== 1) throw new Error('sin conexión con Home Assistant');
+    await new Promise((ok, ko) => {
+      const id = this.tx({ type: 'call_service', domain: 'mqtt', service: 'publish', service_data: { topic: this.base + '/set/' + cmd, payload: String(payload), qos: 1, retain: false } });
+      this.pend[id] = { ok, ko };
+      setTimeout(() => { if (this.pend[id]) { delete this.pend[id]; ko(new Error('Home Assistant no responde')); } }, 15000);
+    });
+  },
+};
+
 /* ---------- UI wiring ---------- */
 $('#btnPower').onclick = togglePower;
 $('#btnNotify').onclick = async () => {
@@ -1013,6 +1108,18 @@ $('#mForget').onclick = () => { localStorage.removeItem('mqttcfg'); if (Mqtt.cli
 
 $('#btnSettings').onclick = async () => {
   if (mode === 'mqtt') { openMqttDialog(); return; }
+  if (mode === 'ha') {
+    const kv = $('#infoKv'); kv.innerHTML = '';
+    [['Conexión', 'Home Assistant (' + location.host + ')'], ['Topic base', Ha.base], ['Versión', S ? S.fw : '—']].forEach(([k, v]) => {
+      const dt = document.createElement('dt'), dd = document.createElement('dd');
+      dt.textContent = k; dd.textContent = v; kv.append(dt, dd);
+    });
+    $('#infoActions').innerHTML = '<button id="iClose">Cerrar</button><button class="pri" id="iOut">Cerrar sesión</button>';
+    $('#iClose').onclick = () => $('#dlgInfo').close();
+    $('#iOut').onclick = () => Ha.logout();
+    $('#dlgInfo').showModal();
+    return;
+  }
   const kv = $('#infoKv'); kv.innerHTML = '';
   try {
     const i = await (await fetch('api/info', { cache: 'no-store' })).json();
@@ -1037,9 +1144,15 @@ setInterval(render, 5000);
   // anywhere else (the ESP32 itself) = local. Never guess from a probe: a slow first answer from
   // the ESP32 must not silently switch the dashboard to remote mode.
   const forced = new URLSearchParams(location.search).get('mode');
-  const remote = forced === 'mqtt' || (forced !== 'local' && /\.github\.io$/.test(location.hostname));
-  const local = !remote;
-  if (local) {
+  const viaHa = forced === 'ha' || (!forced && location.pathname.startsWith('/local/'));
+  const remote = forced === 'mqtt' || (!viaHa && forced !== 'local' && /\.github\.io$/.test(location.hostname));
+  const local = !remote && !viaHa;
+  if (viaHa) {
+    mode = 'ha'; transport = Ha; loadHist(); drawChart();
+    const l = document.createElement('link'); l.rel = 'manifest'; l.href = 'manifest.webmanifest'; document.head.appendChild(l);
+    if ('serviceWorker' in navigator && location.protocol === 'https:') navigator.serviceWorker.register('sw.js').catch(() => {});
+    Ha.start().catch(e => { setLink('bad', 'error'); toast(e.message, 'warn'); });
+  } else if (local) {
     mode = 'local'; transport = Local; Local.start();
   } else {
     mode = 'mqtt'; transport = Mqtt; loadHist(); drawChart();

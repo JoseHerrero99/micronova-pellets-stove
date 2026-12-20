@@ -165,9 +165,26 @@ Starlink usa CGNAT, así que no se pueden abrir puertos. En lugar de eso, el ESP
 
 > **Seguridad**: cualquiera con credenciales del broker puede encender la estufa. Usa contraseñas fuertes y, si tu plan lo permite, limita al usuario del panel a publicar en `<base>/set/#` y leer el resto. El ESP32 ignora los mensajes retenidos en `set/*` para que un comando antiguo no vuelva a encender la estufa tras una reconexión, y se mantiene la protección de tiempo mínimo de encendido.
 
+#### Configuración actual: Home Assistant + Tailscale Funnel (sin nube de MQTT)
+
+HiveMQ Cloud Serverless se retira el 31/12/2026. Esta es la alternativa que usa el proyecto ahora (gratis, sin dominio, funciona con CGNAT/Starlink y desde cualquier red):
+
+```
+ ESP32 ──MQTT 1883 (LAN)──► Mosquitto (add-on de HA) ◄── MQTT ── Home Assistant
+                                                                   ▲ WebSocket de HA
+ Panel (servido por HA en /local/estufa/) ──HTTPS──► Tailscale Funnel ──► Home Assistant
+```
+
+1. **Mosquitto** (add-on oficial): en su configuración añade un login para el ESP32 (`estufa-esp32`). El ESP32 se conecta por la LAN (`/setup`: IP de HA, puerto `1883`) y no sale a Internet.
+2. **Tailscale** (add-on «Tailscale» del repositorio `https://github.com/hassio-addons/repository`): autoriza el equipo con tu cuenta. En la consola de Tailscale activa **MagicDNS**, **HTTPS Certificates** y permite **Funnel** (`"nodeAttrs": [{"target": ["autogroup:member"], "attr": ["funnel"]}]`). En el add-on pon `share_homeassistant: funnel`.
+3. **Home Assistant 2026+**: el bloque `http:` del YAML ya no se usa. En *Ajustes → Sistema → Red → Servidor HTTP → Reverse proxy* activa «Trust X-Forwarded-For» y añade `127.0.0.0/8` y `::1/128` como proxies de confianza (si no, el add-on no arranca con «Unable to connect to Home Assistant as reverse proxy»).
+4. **Panel**: copia el contenido de [web/](web) a `/config/www/estufa/` de Home Assistant. Se abre en `https://<tu-equipo>.<tu-tailnet>.ts.net/local/estufa/index.html` (o en `http://<ip-de-HA>/local/estufa/` desde casa). Inicia sesión con tu usuario de Home Assistant: el panel habla con la estufa a través del WebSocket de HA (`mqtt/subscribe` y `mqtt.publish`), así que hace falta un usuario **administrador**. El topic base se puede cambiar con `localStorage.setItem('habase', '...')`.
+
+> **Seguridad**: Funnel publica *todo* Home Assistant en Internet, no solo el panel. Usa una contraseña larga y única y activa la verificación en dos pasos (*Perfil → Seguridad*).
+
 #### Alternativa sin nube: Mosquitto de Home Assistant + Cloudflare Tunnel
 
-HiveMQ Cloud Serverless se retira el 31/12/2026. Alternativa propia y gratuita (salvo el dominio, ~5-10 €/año):
+Si prefieres un dominio propio (~5-10 €/año) en lugar de Funnel:
 
 ```
  ESP32 ──MQTT 1883 (LAN)──► Mosquitto (add-on de HA)
