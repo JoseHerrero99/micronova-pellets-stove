@@ -1,0 +1,17 @@
+{
+  "name": "Estufa de pellets",
+  "short_name": "Estufa",
+  "description": "Control remoto de la estufa de pellets Micronova",
+  "lang": "es",
+  "id": "/local/estufa/index.html",
+  "start_url": "/local/estufa/index.html",
+  "scope": "/local/estufa/",
+  "display": "standalone",
+  "background_color": "#0f0d0b",
+  "theme_color": "#0f0d0b",
+  "icons": [
+    { "src": "/local/estufa/icon-192.png", "sizes": "192x192", "type": "image/png", "purpose": "any" },
+    { "src": "/local/estufa/icon-512.png", "sizes": "512x512", "type": "image/png", "purpose": "any" },
+    { "src": "/local/estufa/icon.svg", "sizes": "any", "type": "image/svg+xml", "purpose": "any" }
+  ]
+}

@@ -7,6 +7,7 @@
 <meta name="apple-mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
 <title>Estufa de pellets</title>
+<link rel="manifest" href="manifest.webmanifest">
 <link rel="apple-touch-icon" href="apple-touch-icon.png">
 <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'%3E%3Ctext y='.9em' font-size='90'%3E%F0%9F%94%A5%3C/text%3E%3C/svg%3E">
 <style>
@@ -1149,14 +1150,12 @@ setInterval(render, 5000);
   const local = !remote && !viaHa;
   if (viaHa) {
     mode = 'ha'; transport = Ha; loadHist(); drawChart();
-    const l = document.createElement('link'); l.rel = 'manifest'; l.href = 'manifest.webmanifest'; document.head.appendChild(l);
     if ('serviceWorker' in navigator && location.protocol === 'https:') navigator.serviceWorker.register('sw.js').catch(() => {});
     Ha.start().catch(e => { setLink('bad', 'error'); toast(e.message, 'warn'); });
   } else if (local) {
     mode = 'local'; transport = Local; Local.start();
   } else {
     mode = 'mqtt'; transport = Mqtt; loadHist(); drawChart();
-    const l = document.createElement('link'); l.rel = 'manifest'; l.href = 'manifest.webmanifest'; document.head.appendChild(l);
     if ('serviceWorker' in navigator && location.protocol === 'https:') navigator.serviceWorker.register('sw.js').catch(() => {});
     const cfg = Mqtt.load();
     if (cfg) Mqtt.start(cfg).catch(e => { setLink('bad', 'error'); toast(e.message, 'warn'); });
