@@ -376,6 +376,13 @@ const DAYS_LONG = ['lunes','martes','miércoles','jueves','viernes','sábado','d
 const PENDING_MS = 45000;
 
 let S = null, SCH = null, devOnline = true, linkState = 'wait', lastMsg = 0, lastEvent = null;
+// A weak WiFi link makes the device drop and come back within seconds: only report it offline if it stays away
+let availTimer = null;
+function setAvail(on) {
+  clearTimeout(availTimer);
+  if (on) { devOnline = true; render(); return; }
+  availTimer = setTimeout(() => { devOnline = false; render(); }, 45000);
+}
 let mode = null, transport = null;
 const pending = {};
 const ICON_POWER = '<svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" aria-hidden="true"><path d="M12 3v8"/><path d="M6.6 6.8a8 8 0 1 0 10.8 0"/></svg>';
@@ -909,7 +916,7 @@ const Mqtt = {
       try {
         if (t === b + '/state') onState(JSON.parse(txt));
         else if (t === b + '/schedule') onSchedule(JSON.parse(txt));
-        else if (t === b + '/availability') { devOnline = txt === 'online'; render(); }
+        else if (t === b + '/availability') setAvail(txt === 'online');
         else if (t === b + '/events') onEvents(JSON.parse(txt));
         else if (t === b + '/hist') onHistTopic(JSON.parse(txt));
         else if (t === b + '/event') { const e = JSON.parse(txt); if (e.msg) toast(e.msg, e.level); lastEvent = e.id; }
@@ -1000,7 +1007,7 @@ const Ha = {
       try {
         if (t === b + '/state') onState(JSON.parse(txt));
         else if (t === b + '/schedule') onSchedule(JSON.parse(txt));
-        else if (t === b + '/availability') { devOnline = txt === 'online'; render(); }
+        else if (t === b + '/availability') setAvail(txt === 'online');
         else if (t === b + '/events') onEvents(JSON.parse(txt));
         else if (t === b + '/hist') onHistTopic(JSON.parse(txt));
         else if (t === b + '/event') { const e = JSON.parse(txt); if (e.msg) toast(e.msg, e.level); lastEvent = e.id; }

@@ -88,6 +88,8 @@ private:
   uint32_t _lastCheckMs = 0;
   uint32_t _lastEventId = 0;
   bool _forcePublish = false;
+  bool _discoveryDone = false;     // discovery is retained: publish it once per boot, not at every reconnect
+  volatile bool _discoveryDue = false;  // Home Assistant announced it (re)started
   String _lastStable;
   String _lastSchedule;
 

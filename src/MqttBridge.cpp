@@ -42,6 +42,7 @@ void MqttBridge::reconfigure() {
   _nextAttemptMs = 0;
   _lastStable = "";
   _lastSchedule = "";
+  _discoveryDone = false;
 
   if (!_configured) {
     strlcpy(_status, "desactivado", sizeof(_status));
@@ -98,6 +99,7 @@ void MqttBridge::onConnected() {
   String setTopic = topic("set/#");
   bool sub = _mqtt.subscribe(setTopic.c_str(), 1);
   bool subHb = _mqtt.subscribe(topic("hb").c_str(), 0);
+  _mqtt.subscribe("homeassistant/status", 0);
   logf("[MQTT] suscripcion %s", (sub && subHb) ? "ok" : "FALLO");
   _connectedAtMs = millis();
   _postConnectPending = true;
@@ -106,8 +108,11 @@ void MqttBridge::onConnected() {
   // Retained messages arrive right after subscribing; never act on them.
   _ignoreCmdUntilMs = millis() + 1500;
 
-  publishDiscovery();
-  logf("[MQTT] discovery publicado (ok=%lu fallos=%lu)", (unsigned long)_pubOk, (unsigned long)_pubFail);
+  if (!_discoveryDone) {
+    publishDiscovery();
+    _discoveryDone = true;
+    logf("[MQTT] discovery publicado (ok=%lu fallos=%lu)", (unsigned long)_pubOk, (unsigned long)_pubFail);
+  }
   bool on = pub(topic("availability").c_str(), "online", true);
   logf("[MQTT] online %s", on ? "publicado" : "FALLO");
   _lastEventId = Telemetry::eventId();
@@ -317,7 +322,7 @@ void MqttBridge::loop() {
     _postConnectPending = false;
     _forcePublish = true;  // second "online" + state, after the old session's last-will has landed
   }
-  if ((int32_t)(now - ref) > 70000) {
+  if ((int32_t)(now - ref) > 45000) {
     _reconnects++;
     logf("[MQTT] sin eco del broker en %lu s: reconecto (n=%lu, estado=%d)", (unsigned long)((now - ref) / 1000),
          (unsigned long)_reconnects, _mqtt.state());
@@ -332,6 +337,11 @@ void MqttBridge::loop() {
   if (now - _lastCheckMs < 500) return;
   _lastCheckMs = now;
 
+  if (_discoveryDue) {
+    _discoveryDue = false;
+    publishDiscovery();
+    logInfo("[MQTT] Home Assistant reiniciado: discovery republicado");
+  }
   uint32_t evId = Telemetry::eventId();
   bool evChanged = evId != _lastEventId;
   if (evChanged) {
@@ -368,6 +378,11 @@ void MqttBridge::loop() {
 
 void MqttBridge::handleMessage(const String& t, const String& payload) {
   if (t == topic("hb")) { _lastHbRxMs = millis(); return; }
+  if (t == "homeassistant/status") {
+    // The retained birth message that arrives right after subscribing is not a restart
+    if (payload == "online" && (int32_t)(millis() - _ignoreCmdUntilMs) >= 0) _discoveryDue = true;
+    return;
+  }
   String prefix = _base + "/set/";
   if (!t.startsWith(prefix)) return;
   if ((int32_t)(millis() - _ignoreCmdUntilMs) < 0) {
