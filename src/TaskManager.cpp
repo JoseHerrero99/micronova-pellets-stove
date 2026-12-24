@@ -11,6 +11,7 @@
 #include <freertos/task.h>
 #include <freertos/queue.h>
 #include <time.h>
+#include <esp_task_wdt.h>
 
 void taskTerminal(void* param) {
     while (true) {
@@ -113,7 +114,9 @@ void taskComm(void* param) {
 }
 
 void taskPoll(void* param) {
+    esp_task_wdt_add(nullptr);
     while (true) {
+        esp_task_wdt_reset();
 #ifdef SIMULATION_MODE
         gComm.simulateLoop();
 #endif

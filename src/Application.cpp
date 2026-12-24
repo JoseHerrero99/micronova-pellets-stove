@@ -16,14 +16,30 @@
 #include "Logging.h"
 #include <WiFi.h>
 #include <time.h>
+#include <esp_task_wdt.h>
 
 Application gApp;
+
+// A frozen controller (answers ping but serves neither HTTP nor MQTT) cannot be fixed from the
+// network, so the hardware task watchdog reboots it when the loop or MQTT task stops progressing.
+static constexpr uint32_t WDT_TIMEOUT_MS = 60000;
+
+static void startWatchdog() {
+    esp_task_wdt_config_t cfg = {};
+    cfg.timeout_ms = WDT_TIMEOUT_MS;
+    cfg.idle_core_mask = 1;
+    cfg.trigger_panic = true;
+    if (esp_task_wdt_reconfigure(&cfg) != ESP_OK) esp_task_wdt_init(&cfg);
+    enableLoopWDT();
+}
 
 // MQTT lives in its own task: a TLS connect attempt can block for seconds and must not
 // stall the web server (OTA, monitoring) that runs in the Arduino loop task.
 static void taskMqtt(void*) {
+    esp_task_wdt_add(nullptr);
     while (true) {
         gMqtt.loop();
+        esp_task_wdt_reset();
         vTaskDelay(pdMS_TO_TICKS(20));
     }
 }
@@ -40,7 +56,15 @@ void Application::initialize() {
     initializeTasks();
     initializeNetwork();
 
-    Telemetry::pushEvent("info", "Controlador iniciado");
+    const char* why = logResetReason();
+    if (!strcmp(why, "TASK-WDT") || !strcmp(why, "INT-WDT") || !strcmp(why, "WDT") || !strcmp(why, "PANIC")) {
+        char msg[64];
+        snprintf(msg, sizeof(msg), "Controlador reiniciado tras un bloqueo (%s)", why);
+        Telemetry::pushEvent("warn", msg);
+    } else {
+        Telemetry::pushEvent("info", "Controlador iniciado");
+    }
+    startWatchdog();
     logInfo("Setup completo.");
 }
 

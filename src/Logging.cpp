@@ -30,7 +30,7 @@ static const char* resetReasonName(esp_reset_reason_t r) {
 }
 
 static void ringAppend(const char* s, size_t n) {
-  if (s_mutex) xSemaphoreTake(s_mutex, portMAX_DELAY);
+  if (s_mutex && xSemaphoreTake(s_mutex, pdMS_TO_TICKS(500)) != pdTRUE) return;
   for (size_t i = 0; i < n; i++) s_ring[(s_total + i) % LOG_RING_SIZE] = s[i];
   s_total += n;
   if (s_mutex) xSemaphoreGive(s_mutex);

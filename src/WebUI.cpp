@@ -12,6 +12,7 @@
 #include <ESPmDNS.h>
 #include <Update.h>
 #include <WiFi.h>
+#include <esp_task_wdt.h>
 
 WebUI gWeb;
 
@@ -259,6 +260,7 @@ void WebUI::handleChunkUpload() {
       _chunkLastMs = millis();
       gMqtt.setPaused(true);  // renews the pause window
       vTaskDelay(1);
+      esp_task_wdt_reset();
       break;
     default:
       break;
@@ -499,6 +501,7 @@ void WebUI::handleUpdateUpload() {
       if (_otaRefused) break;
       if (Update.write(up.buf, up.currentSize) != up.currentSize) logf("[OTA] write fallo: %s", Update.errorString());
       vTaskDelay(1);  // the upload loop never blocks: without this the idle task starves and the task watchdog resets the chip
+      esp_task_wdt_reset();
       if ((_otaBytes / 131072) != ((_otaBytes + up.currentSize) / 131072)) logf("[OTA] %u KB", (unsigned)((_otaBytes + up.currentSize) / 1024));
       _otaBytes += up.currentSize;
       break;
